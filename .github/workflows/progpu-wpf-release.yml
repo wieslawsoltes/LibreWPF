@@ -6,7 +6,7 @@ on:
       version:
         description: NuGet package version to build.
         required: true
-        default: 0.1.0-preview.70
+        default: 0.1.0-preview.71
       progpu_version:
         description: Exact immutable ProGPU package version consumed by LibreWPF.
         required: true
@@ -298,6 +298,10 @@ jobs:
       - windows-anycpu-smoke
     runs-on: ubuntu-24.04
     timeout-minutes: 30
+    environment: nuget-org
+    permissions:
+      contents: write
+      id-token: write
     env:
       PROGPU_WPF_DEV_PACKAGE_VERSION: ${{ needs.preview.outputs.version }}
 
@@ -311,15 +315,46 @@ jobs:
           name: librewpf-packages-${{ needs.preview.outputs.version }}
           path: artifacts/packages/Release/NonShipping
 
+      - name: Authenticate with NuGet.org Trusted Publishing (OIDC)
+        id: nuget_login
+        if: ${{ (github.event_name == 'workflow_dispatch' && inputs.publish) || startsWith(github.ref, 'refs/tags/librewpf-v') }}
+        continue-on-error: true
+        uses: NuGet/login@v1
+        with:
+          user: ${{ vars.NUGET_USER || 'wieslawsoltes' }}
+
+      - name: Resolve NuGet publish API key
+        id: nuget_auth
+        if: ${{ (github.event_name == 'workflow_dispatch' && inputs.publish) || startsWith(github.ref, 'refs/tags/librewpf-v') }}
+        shell: bash
+        env:
+          OIDC_API_KEY: ${{ steps.nuget_login.outputs.NUGET_API_KEY }}
+          FALLBACK_API_KEY: ${{ secrets.NUGET_API_KEY }}
+        run: |
+          set -euo pipefail
+          if [[ -n "${OIDC_API_KEY}" ]]; then
+            echo "Using short-lived NuGet.org Trusted Publishing (OIDC) API key."
+            echo "::add-mask::${OIDC_API_KEY}"
+            echo "api_key=${OIDC_API_KEY}" >> "${GITHUB_OUTPUT}"
+          elif [[ -n "${FALLBACK_API_KEY}" ]]; then
+            echo "NuGet.org Trusted Publishing policy not yet active; falling back to NUGET_API_KEY secret."
+            echo "api_key=${FALLBACK_API_KEY}" >> "${GITHUB_OUTPUT}"
+          else
+            echo "NuGet.org OIDC login failed and fallback NUGET_API_KEY secret is not configured. Configure Trusted Publishing on nuget.org for environment 'nuget-org' and workflow 'progpu-wpf-release.yml'." >&2
+            exit 1
+          fi
+
       - name: Publish to NuGet.org
         if: ${{ (github.event_name == 'workflow_dispatch' && inputs.publish) || startsWith(github.ref, 'refs/tags/librewpf-v') }}
         shell: bash
+        env:
+          NUGET_PUSH_API_KEY: ${{ steps.nuget_auth.outputs.api_key }}
         run: |
           set -euo pipefail
           for package_id in LibreWPF.Transport LibreWPF.ProGPU LibreWPF.Sdk; do
             dotnet nuget push \
               "artifacts/packages/Release/NonShipping/${package_id}.${PROGPU_WPF_DEV_PACKAGE_VERSION}.nupkg" \
-              --api-key "${{ secrets.NUGET_API_KEY }}" \
+              --api-key "${NUGET_PUSH_API_KEY}" \
               --source https://api.nuget.org/v3/index.json \
               --skip-duplicate
           done

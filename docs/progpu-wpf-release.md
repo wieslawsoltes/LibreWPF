@@ -4,42 +4,21 @@ The LibreWPF preview release uses the package list in `eng/progpu-preview-packag
 That package set is what users need to consume the custom `LibreWPF.Sdk` and run normal WPF
 projects on the ProGPU/Silk.NET platform.
 
-The preview.70 integration candidate selects ProGPU #392 at the exact tested
-commit `a37f235057ee58b26b3322864c62dfeb1d041715`.
-[Build 39093685811](https://github.com/wieslawsoltes/ProGPU/actions/runs/39093685811)
-passed all 61 jobs and all 70 combined checks passed. This producer adds owned
-Linux Xlib display selection and both packaged Linux runtime dependencies while
-retaining ordered DXC queries and exact font-owned VDMX metrics. Staging requires
-the successful Build at the exact pinned commit; the combined framework graph,
-original application acceptance, merge and public release remain pending.
+The preview.71 integration candidate selects ProGPU `v0.1.0-preview.71` at the
+exact commit `d688928385a266530db4c9e6d1b69675ee62a9ae`, including the A10X
+uniform rounded-rectangle single-quad fix (#528), merged contributor rendering
+and runtime PRs (#533–#539), and NuGet.org Trusted Publishing (`nuget-org` OIDC
+with `NUGET_API_KEY` fallback).
 
-The LibreWinForms source pin is the exact tested commit
-`e8d41cbd024fc5b01bb3634a39e8d219bc4827b8` from PR #177.
-[Build 39096430846](https://github.com/wieslawsoltes/LibreWinForms/actions/runs/39096430846)
-passed all ten jobs, including the three visible package consumers, canonical
-source, packaging and live Windows theme checks.
-[Docs 39096430830](https://github.com/wieslawsoltes/LibreWinForms/actions/runs/39096430830)
-and the [original Microsoft theme observation 39096430825](https://github.com/wieslawsoltes/LibreWinForms/actions/runs/39096430825)
-also passed: all twelve combined checks are green. Its ProGPU gitlink matches
-the direct `a37f235057ee58b26b3322864c62dfeb1d041715` pin. This source includes
-the executable-boundary Xlib runtime imports, source-root normalization,
-scrollbar input/theme and source text-row work, and corrected Drawing text-state
-defaults and validation. Exact terminal producer receipts were preserved before
-updating this dependency. These passes qualify the dependency producer; this
-combined WPF graph still needs its own complete Build and original applications.
-
-The [original package grid pair 39040991568](https://github.com/wieslawsoltes/LibreWinForms/actions/runs/39040991568)
-passes all four input phases in 5.750 seconds for Microsoft and 15.390 seconds
-for portable Forms, retaining the original 20/60-second limits. All 18 package
-identities, original source/output hashes and eight capture hashes were verified;
-all captures show visible portable header text and scrollbar track/thumb/arrows
-with unchanged source geometry. Theme pixels, scrollbar pointer/hover/repeat
-behavior and natural shutdown remain separate unfinished contracts in Forms #174.
-The original diagnostic receipts retain `qualified=false`.
+The LibreWinForms source pin is `0a36b5df872b2545266a889218631ec9f0cf3f7f` on
+`librewinforms-progpu-port`, whose `external/ProGPU` gitlink matches
+`d688928385a266530db4c9e6d1b69675ee62a9ae`. It includes merged PRs
+#177/#195/#199/#200, portable `ToolStrip` drag-drop registration and
+`ToolStripItem.DoDragDrop` without `OLE32.dll` (#196), and GLFW Wayland
+physical-mode coordinate units in `SilkMonitorService` (LibreWPF #311).
 
 These LibreWPF packages still require their own complete Build and original
-modal, taskbar and Gallery application gates. Upstream passes do not qualify the
-combined package graph or preview.70 release. Public release tags must resolve to
+modal, taskbar and Gallery application gates. Public release tags resolve to
 the exact pinned commits required by the existing immutable package audit.
 
 ## NuGet Packages
@@ -74,7 +53,7 @@ the exact pinned commits required by the existing immutable package audit.
 ## Local Preview Build
 
 ```bash
-PROGPU_WPF_DEV_PACKAGE_VERSION=0.1.0-preview.70 \
+PROGPU_WPF_DEV_PACKAGE_VERSION=0.1.0-preview.71 \
 PROGPU_WPF_PROGPU_PACKAGE_VERSION="0.1.0-source.$(git -C external/ProGPU rev-parse --short=8 HEAD)" \
   ./eng/progpu-wpf-sdk-ci.sh
 ```
@@ -224,7 +203,7 @@ Publishing is gated by repository secret `NUGET_API_KEY`.
 Existing WPF applications should be able to switch only the project SDK:
 
 ```xml
-<Project Sdk="LibreWPF.Sdk/0.1.0-preview.70">
+<Project Sdk="LibreWPF.Sdk/0.1.0-preview.71">
   <PropertyGroup>
     <OutputType>WinExe</OutputType>
     <TargetFramework>net10.0-windows</TargetFramework>

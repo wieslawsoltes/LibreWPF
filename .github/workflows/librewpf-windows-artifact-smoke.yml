@@ -9,7 +9,7 @@ on:
       version:
         description: Package version contained in the bundle.
         required: true
-        default: 0.1.0-preview.70
+        default: 0.1.0-preview.71
 
 permissions:
   actions: read
