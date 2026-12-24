@@ -2,8 +2,8 @@
   <Import Project="$([MSBuild]::GetPathOfFileAbove('Directory.Build.targets', '$(MSBuildThisFileDirectory)../'))" />
 
   <PropertyGroup>
-    <VersionPrefix Condition="'$(PackageVersion)' == '0.1.0-preview.71'">0.1.0</VersionPrefix>
-    <VersionSuffix Condition="'$(PackageVersion)' == '0.1.0-preview.71'">preview.71</VersionSuffix>
+    <VersionPrefix Condition="'$(PackageVersion)' == '0.1.0-preview.72'">0.1.0</VersionPrefix>
+    <VersionSuffix Condition="'$(PackageVersion)' == '0.1.0-preview.72'">preview.72</VersionSuffix>
     <Version Condition="'$(Version)' != '$(PackageVersion)' And '$(PackageVersion)' != ''">$(PackageVersion)</Version>
   </PropertyGroup>
 </Project>

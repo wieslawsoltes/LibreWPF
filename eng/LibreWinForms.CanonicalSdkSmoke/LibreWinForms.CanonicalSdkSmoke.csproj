@@ -1,4 +1,4 @@
-<Project Sdk="LibreWPF.Sdk/0.1.0-preview.71">
+<Project Sdk="LibreWPF.Sdk/0.1.0-preview.72">
   <PropertyGroup>
     <OutputType>Exe</OutputType>
     <!-- A plural one-framework project still has a real SDK outer build. -->
