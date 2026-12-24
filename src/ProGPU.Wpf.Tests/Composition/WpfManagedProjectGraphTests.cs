@@ -9058,7 +9058,7 @@ public sealed class WpfManagedProjectGraphTests
             "src",
             "PresentationCore",
             "MS",
-            "Internal",
+            "internal",
             "Media",
             "ProGPU",
             "ProGpuVectorStrokeContracts.cs"));
@@ -9284,7 +9284,7 @@ public sealed class WpfManagedProjectGraphTests
             "PresentationFramework",
             "MS",
             "Internal",
-            "Documents",
+            "documents",
             "FlowDocumentView.cs"));
         var flowDocumentPaginator = File.ReadAllText(FindRepoPath(
             "src",
@@ -9301,7 +9301,7 @@ public sealed class WpfManagedProjectGraphTests
             "src",
             "PresentationFramework",
             "System",
-            "windows",
+            "Windows",
             "Documents",
             "TextSelection.cs"));
         var textEditorTyping = File.ReadAllText(FindRepoPath(
@@ -9310,7 +9310,7 @@ public sealed class WpfManagedProjectGraphTests
             "src",
             "PresentationFramework",
             "System",
-            "windows",
+            "Windows",
             "Documents",
             "TextEditorTyping.cs"));
         var selectionWordBreaker = File.ReadAllText(FindRepoPath(
@@ -9319,7 +9319,7 @@ public sealed class WpfManagedProjectGraphTests
             "src",
             "PresentationFramework",
             "System",
-            "windows",
+            "Windows",
             "Documents",
             "SelectionWordBreaker.cs"));
         var textFindEngine = File.ReadAllText(FindRepoPath(
@@ -9328,7 +9328,7 @@ public sealed class WpfManagedProjectGraphTests
             "src",
             "PresentationFramework",
             "System",
-            "windows",
+            "Windows",
             "Documents",
             "TextFindEngine.cs"));
         var winEventHandler = File.ReadAllText(FindRepoPath(
@@ -9337,7 +9337,7 @@ public sealed class WpfManagedProjectGraphTests
             "src",
             "PresentationFramework",
             "System",
-            "windows",
+            "Windows",
             "Documents",
             "WinEventHandler.cs"));
         var moveSizeWinEventHandler = File.ReadAllText(FindRepoPath(
@@ -9346,7 +9346,7 @@ public sealed class WpfManagedProjectGraphTests
             "src",
             "PresentationFramework",
             "System",
-            "windows",
+            "Windows",
             "Documents",
             "MoveSizeWinEventHandler.cs"));
         var textEditorDragDrop = File.ReadAllText(FindRepoPath(
@@ -9355,7 +9355,7 @@ public sealed class WpfManagedProjectGraphTests
             "src",
             "PresentationFramework",
             "System",
-            "windows",
+            "Windows",
             "Documents",
             "TextEditorDragDrop.cs"));
         var textEditorContextMenu = File.ReadAllText(FindRepoPath(
@@ -9364,7 +9364,7 @@ public sealed class WpfManagedProjectGraphTests
             "src",
             "PresentationFramework",
             "System",
-            "windows",
+            "Windows",
             "Documents",
             "TextEditorContextMenu.cs"));
         var caretElement = File.ReadAllText(FindRepoPath(
@@ -9373,7 +9373,7 @@ public sealed class WpfManagedProjectGraphTests
             "src",
             "PresentationFramework",
             "System",
-            "windows",
+            "Windows",
             "Documents",
             "CaretElement.cs"));
         var safeNativeMethodsOther = File.ReadAllText(FindRepoPath(
@@ -9431,7 +9431,7 @@ public sealed class WpfManagedProjectGraphTests
             "src",
             "PresentationCore",
             "MS",
-            "Internal",
+            "internal",
             "FontCache",
             "FontCacheUtil.cs"));
         var classification = File.ReadAllText(FindRepoPath(
@@ -9440,7 +9440,7 @@ public sealed class WpfManagedProjectGraphTests
             "src",
             "PresentationCore",
             "MS",
-            "Internal",
+            "internal",
             "Classification.cs"));
         var cursor = File.ReadAllText(FindRepoPath(
             "src",
@@ -9466,7 +9466,7 @@ public sealed class WpfManagedProjectGraphTests
             "src",
             "PresentationCore",
             "MS",
-            "Internal",
+            "internal",
             "TextFormatting",
             "TextFormatterImp.cs"));
         var simpleTextLine = File.ReadAllText(FindRepoPath(
@@ -9475,7 +9475,7 @@ public sealed class WpfManagedProjectGraphTests
             "src",
             "PresentationCore",
             "MS",
-            "Internal",
+            "internal",
             "TextFormatting",
             "SimpleTextLine.cs"));
         var textBoxLine = File.ReadAllText(FindRepoPath(
