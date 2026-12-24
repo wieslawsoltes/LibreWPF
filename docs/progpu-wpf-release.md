@@ -4,7 +4,7 @@ The LibreWPF preview release uses the package list in `eng/progpu-preview-packag
 That package set is what users need to consume the custom `LibreWPF.Sdk` and run normal WPF
 projects on the ProGPU/Silk.NET platform.
 
-The preview.72 integration candidate selects ProGPU `v0.1.0-preview.72` at the
+The preview.73 integration candidate selects ProGPU `v0.1.0-preview.73` at the
 exact commit `d688928385a266530db4c9e6d1b69675ee62a9ae`, including the A10X
 uniform rounded-rectangle single-quad fix (#528), merged contributor rendering
 and runtime PRs (#533–#539), and NuGet.org Trusted Publishing (`nuget-org` OIDC
@@ -53,7 +53,7 @@ the exact pinned commits required by the existing immutable package audit.
 ## Local Preview Build
 
 ```bash
-PROGPU_WPF_DEV_PACKAGE_VERSION=0.1.0-preview.72 \
+PROGPU_WPF_DEV_PACKAGE_VERSION=0.1.0-preview.73 \
 PROGPU_WPF_PROGPU_PACKAGE_VERSION="0.1.0-source.$(git -C external/ProGPU rev-parse --short=8 HEAD)" \
   ./eng/progpu-wpf-sdk-ci.sh
 ```
@@ -203,7 +203,7 @@ Publishing is gated by repository secret `NUGET_API_KEY`.
 Existing WPF applications should be able to switch only the project SDK:
 
 ```xml
-<Project Sdk="LibreWPF.Sdk/0.1.0-preview.72">
+<Project Sdk="LibreWPF.Sdk/0.1.0-preview.73">
   <PropertyGroup>
     <OutputType>WinExe</OutputType>
     <TargetFramework>net10.0-windows</TargetFramework>

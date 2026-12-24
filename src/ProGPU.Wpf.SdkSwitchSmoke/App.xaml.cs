@@ -57,8 +57,8 @@ public partial class App : Application
     public double NativeStartupTextWidth { get; }
     public double NativeStartupMinimumTextWidth { get; }
 
-    private const string LibreWpfPackageVersion = "0.1.0-preview.72";
-    private const string ProGpuPackageVersion = "0.1.0-preview.72";
+    private const string LibreWpfPackageVersion = "0.1.0-preview.73";
+    private const string ProGpuPackageVersion = "0.1.0-preview.73";
     private static readonly string EffectiveLibreWpfPackageVersion = ResolvePackageVersion(
         "PROGPU_WPF_DEV_PACKAGE_VERSION",
         LibreWpfPackageVersion);
