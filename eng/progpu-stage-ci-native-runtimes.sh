@@ -26,7 +26,7 @@ progpu_repository="${PROGPU_CI_REPOSITORY:-wieslawsoltes/ProGPU}"
 poll_seconds="${PROGPU_CI_POLL_SECONDS:-20}"
 timeout_seconds="${PROGPU_CI_TIMEOUT_SECONDS:-5400}"
 
-for command in find gh jq unzip python3; do
+for command in find gh jq python3; do
   command -v "${command}" >/dev/null 2>&1 || {
     echo "${command} is required to stage exact ProGPU CI runtimes." >&2
     exit 1
@@ -127,7 +127,11 @@ gh api \
   -H "Accept: application/vnd.github+json" \
   "repos/${progpu_repository}/actions/artifacts/${artifact_id}/zip" \
   > "${artifact_archive}"
-unzip -q "${artifact_archive}" -d "${artifact_contents}"
+if command -v unzip >/dev/null 2>&1; then
+  unzip -q "${artifact_archive}" -d "${artifact_contents}"
+else
+  python3 -m zipfile -e "${artifact_archive}" "${artifact_contents}"
+fi
 
 native_packages=()
 while IFS= read -r -d '' package; do
