@@ -1,0 +1,25 @@
+<Project>
+  <PropertyGroup>
+    <ProGpuSourceRoot Condition="'$(ProGpuSourceRoot)' == '' And Exists('$(MSBuildThisFileDirectory)../../external/ProGPU/eng/ProGPU.snk')">$(MSBuildThisFileDirectory)../../external/ProGPU/</ProGpuSourceRoot>
+    <ProGpuSourceRoot Condition="'$(ProGpuSourceRoot)' == '' And Exists('$(MSBuildThisFileDirectory)../../../ProGPU/eng/ProGPU.snk')">$(MSBuildThisFileDirectory)../../../ProGPU/</ProGpuSourceRoot>
+    <ProGPUStrongNameKeyFile Condition="'$(ProGPUStrongNameKeyFile)' == '' And '$(ProGpuSourceRoot)' != '' And Exists('$(ProGpuSourceRoot)eng/ProGPU.snk')">$(ProGpuSourceRoot)eng/ProGPU.snk</ProGPUStrongNameKeyFile>
+    <VersionPrefix Condition="'$(VersionPrefix)' == ''">0.1.0</VersionPrefix>
+    <VersionSuffix Condition="'$(VersionSuffix)' == ''">preview.73</VersionSuffix>
+    <Version Condition="'$(Version)' == ''">$(VersionPrefix)-$(VersionSuffix)</Version>
+    <PackageVersion Condition="'$(PackageVersion)' == ''">$(Version)</PackageVersion>
+    <AssemblyVersion Condition="'$(AssemblyVersion)' == ''">0.1.0.0</AssemblyVersion>
+    <FileVersion Condition="'$(FileVersion)' == ''">0.1.0.0</FileVersion>
+    <InformationalVersion Condition="'$(InformationalVersion)' == ''">$(Version)</InformationalVersion>
+    <Authors Condition="'$(Authors)' == ''">Wieslaw Soltes</Authors>
+    <PackageLicenseExpression Condition="'$(PackageLicenseExpression)' == ''">MIT</PackageLicenseExpression>
+    <PackageProjectUrl Condition="'$(PackageProjectUrl)' == ''">https://github.com/wieslawsoltes/LibreWPF</PackageProjectUrl>
+    <RepositoryUrl Condition="'$(RepositoryUrl)' == ''">https://github.com/wieslawsoltes/LibreWPF</RepositoryUrl>
+    <RepositoryType Condition="'$(RepositoryType)' == ''">git</RepositoryType>
+    <ManagePackageVersionsCentrally>false</ManagePackageVersionsCentrally>
+    <LangVersion>latest</LangVersion>
+    <EnableNETAnalyzers>false</EnableNETAnalyzers>
+    <TreatWarningsAsErrors>false</TreatWarningsAsErrors>
+    <CodeAnalysisTreatWarningsAsErrors>false</CodeAnalysisTreatWarningsAsErrors>
+    <WarningsAsErrors></WarningsAsErrors>
+  </PropertyGroup>
+</Project>

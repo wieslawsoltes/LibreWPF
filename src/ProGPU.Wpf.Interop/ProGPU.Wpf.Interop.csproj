@@ -7,10 +7,10 @@
     <PackageId>LibreWPF.Interop</PackageId>
     <PackageDescription>LibreWPF portable interop contracts consumed by the ProGPU/Silk.NET SDK lane.</PackageDescription>
     <PackageTags>librewpf;progpu;webgpu;silk.net;interop</PackageTags>
-    <SignAssembly>true</SignAssembly>
-    <AssemblyOriginatorKeyFile>$(ProGPUStrongNameKeyFile)</AssemblyOriginatorKeyFile>
+    <SignAssembly Condition="'$(ProGPUStrongNameKeyFile)' != '' And Exists('$(ProGPUStrongNameKeyFile)')">true</SignAssembly>
+    <AssemblyOriginatorKeyFile Condition="'$(ProGPUStrongNameKeyFile)' != '' And Exists('$(ProGPUStrongNameKeyFile)')">$(ProGPUStrongNameKeyFile)</AssemblyOriginatorKeyFile>
   </PropertyGroup>
-  <ItemGroup>
+  <ItemGroup Condition="'$(ProGPUPublicKey)' != ''">
     <InternalsVisibleTo Include="ProGPU.Tests, PublicKey=$(ProGPUPublicKey)" />
   </ItemGroup>
 </Project>

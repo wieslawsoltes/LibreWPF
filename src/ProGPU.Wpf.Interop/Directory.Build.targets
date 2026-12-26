@@ -1,3 +1,4 @@
 <Project>
-  <Import Project="$(ProGpuSourceRoot)/Directory.Build.targets" />
+  <Import Project="$(ProGpuSourceRoot)/Directory.Build.targets"
+          Condition="Exists('$(ProGpuSourceRoot)/Directory.Build.targets')" />
 </Project>

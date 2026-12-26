@@ -1,0 +1,18 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <AssemblyName>LibreWPF.Hosting</AssemblyName>
+    <RootNamespace>LibreWPF.Hosting</RootNamespace>
+    <PackageId>LibreWPF.Hosting</PackageId>
+    <Description>Backend-agnostic windowing, rendering, and retained-compositor hosting contracts for LibreWPF.</Description>
+    <PackageTags>librewpf;wpf;hosting;compositor;cross-platform;desktop</PackageTags>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <SignAssembly Condition="'$(ProGPUStrongNameKeyFile)' != '' And Exists('$(ProGPUStrongNameKeyFile)')">true</SignAssembly>
+    <AssemblyOriginatorKeyFile Condition="'$(ProGPUStrongNameKeyFile)' != '' And Exists('$(ProGPUStrongNameKeyFile)')">$(ProGPUStrongNameKeyFile)</AssemblyOriginatorKeyFile>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\ProGPU.Wpf.Interop\ProGPU.Wpf.Interop.csproj" />
+  </ItemGroup>
+</Project>
