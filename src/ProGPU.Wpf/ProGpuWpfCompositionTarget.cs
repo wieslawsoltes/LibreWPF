@@ -2,6 +2,7 @@ using System;
 using System.Buffers;
 using System.Collections.Generic;
 using System.Numerics;
+using System.Runtime.InteropServices;
 using ProGPU.Wpf.Interop;
 using Silk.NET.WebGPU;
 using Silk.NET.Windowing;
@@ -87,6 +88,13 @@ public unsafe sealed class ProGpuWpfCompositionTarget : IDisposable
 
     public bool LastRetainedBranchInvalidationUsedFallback { get; private set; }
 
+    private readonly List<global::ProGPU.Scene.Rect> _lastDirtyBranchDamageRects = new(4);
+    internal bool HasLastDirtyBranchDamageRects { get; private set; }
+    internal ReadOnlySpan<global::ProGPU.Scene.Rect> LastDirtyBranchDamageRects =>
+        HasLastDirtyBranchDamageRects
+            ? CollectionsMarshal.AsSpan(_lastDirtyBranchDamageRects)
+            : ReadOnlySpan<global::ProGPU.Scene.Rect>.Empty;
+
     internal WpfViewport3DTextureCache Viewport3DTextureCache { get; }
 
     internal void GetWpfTextureCacheMemoryDiagnostics(
@@ -131,7 +139,10 @@ public unsafe sealed class ProGpuWpfCompositionTarget : IDisposable
 
         return new ProGpuWpfCompositionTarget(
             context,
-            new ProGpuCompositor(context, renderFormat),
+            new ProGpuCompositor(
+                context,
+                renderFormat,
+                global::ProGPU.Scene.CompositorOptions.Default with { DeferGpuHitTestIndexToQuery = true }),
             ownsContext: true,
             ownsCompositor: true);
     }
@@ -166,7 +177,8 @@ public unsafe sealed class ProGpuWpfCompositionTarget : IDisposable
             compositor = new ProGpuCompositor(
                 context,
                 context.SwapChainFormat,
-                compositorOptions ?? global::ProGPU.Scene.CompositorOptions.Default);
+                compositorOptions ??
+                (global::ProGPU.Scene.CompositorOptions.Default with { DeferGpuHitTestIndexToQuery = true }));
             return new ProGpuWpfCompositionTarget(
                 context, compositor, ownsContext: true, ownsCompositor: true);
         }
@@ -462,6 +474,51 @@ public unsafe sealed class ProGpuWpfCompositionTarget : IDisposable
             renderTargetViewport,
             dpiScale,
             targetView);
+    }
+
+    internal void RenderRetained(
+        uint logicalWidth,
+        uint logicalHeight,
+        uint pixelWidth,
+        uint pixelHeight,
+        ProGpuRenderTargetViewport renderTargetViewport,
+        float dpiScale,
+        TextureView* targetView,
+        ReadOnlySpan<global::ProGPU.Scene.Rect> damageRects,
+        bool forceFullRedraw = false)
+    {
+        ThrowIfDisposed();
+
+        if (targetView == null)
+        {
+            throw new ArgumentNullException(nameof(targetView));
+        }
+
+        logicalWidth = Math.Max(1, logicalWidth);
+        logicalHeight = Math.Max(1, logicalHeight);
+        pixelWidth = Math.Max(1, pixelWidth);
+        pixelHeight = Math.Max(1, pixelHeight);
+        var sourceTargetFrame = new WpfShaderEffectTargetFrame(logicalWidth, logicalHeight,
+            pixelWidth, pixelHeight, renderTargetViewport);
+        if (_frameImageSourceAdapter?.TargetFrame != sourceTargetFrame &&
+            !_shaderEffectSamplerTextureCache.HasSourceTargetFrame(sourceTargetFrame))
+            throw new InvalidOperationException("Source shader samplers must be replayed for the actual receiving target before rendering.");
+        SceneRootVisual.Size = new Vector2(logicalWidth, logicalHeight);
+        RetainedWpfVisualRoot.Size = new Vector2(logicalWidth, logicalHeight);
+        PopupRetainedWpfVisualRoot.Size = new Vector2(logicalWidth, logicalHeight);
+        RootVisual.Size = new Vector2(logicalWidth, logicalHeight);
+
+        Compositor.RenderSceneRetained(
+            SceneRootVisual,
+            logicalWidth,
+            logicalHeight,
+            pixelWidth,
+            pixelHeight,
+            renderTargetViewport,
+            dpiScale,
+            targetView,
+            damageRects,
+            forceFullRedraw);
     }
 
     public bool TryHitTestPoint(Vector2 logicalPoint, out ProGpuHitTestResult result)
@@ -940,6 +997,9 @@ public unsafe sealed class ProGpuWpfCompositionTarget : IDisposable
 
         IWpfImageSourceAdapter? activeImageSourceAdapter = imageSourceAdapter ?? WpfImageSourceAdapter;
         var replayResult = default(WpfVisualReplayResult);
+        _lastDirtyBranchDamageRects.Clear();
+        HasLastDirtyBranchDamageRects = false;
+        bool canComputeDamageRect = targets.Count <= 64;
         Viewport3DTextureCache.BeginFrame();
 
         try
@@ -948,37 +1008,434 @@ public unsafe sealed class ProGpuWpfCompositionTarget : IDisposable
             {
                 var target = targets[i];
                 var branchVisual = (ProGpuRetainedDrawingVisual)target.Visual;
+
+                if (canComputeDamageRect)
+                {
+                    if (TryComputeConservativeGlobalBounds(branchVisual, out var beforeBounds))
+                    {
+                        AddDamageRect(_lastDirtyBranchDamageRects, beforeBounds);
+                    }
+                    else
+                    {
+                        canComputeDamageRect = false;
+                    }
+                }
+
+                if (TryUpdateRetainedBranchTransformOnly(branchVisual, target.Source))
+                {
+                    if (canComputeDamageRect)
+                    {
+                        if (TryComputeConservativeGlobalBounds(branchVisual, out var afterTransformBounds))
+                        {
+                            AddDamageRect(_lastDirtyBranchDamageRects, afterTransformBounds);
+                        }
+                        else
+                        {
+                            canComputeDamageRect = false;
+                        }
+                    }
+                    continue;
+                }
+
                 RetainedVisualBranchMap.UnregisterVisualTree(branchVisual);
                 ResetRetainedDrawingVisualBranch(branchVisual, drawingFrame.LogicalWidth, drawingFrame.LogicalHeight);
 
-                using var sink = new ProGpuRetainedCompositionCommandSink(
+                using (var sink = new ProGpuRetainedCompositionCommandSink(
                     drawingFrame,
                     branchVisual,
                     Context,
-                    Viewport3DTextureCache);
-                if (!_visualTreeRenderer.TryReplaySubtreeIntoCurrentRetainedVisual(
-                    target.Source,
-                    sink,
-                    resources,
-                    activeImageSourceAdapter,
-                    out var branchReplayResult))
+                    Viewport3DTextureCache))
                 {
-                    RetainedWpfVisualRoot.ClearChildren();
-                    RetainedVisualBranchMap.Clear();
-                    return false;
+                    if (!_visualTreeRenderer.TryReplaySubtreeIntoCurrentRetainedVisual(
+                        target.Source,
+                        sink,
+                        resources,
+                        activeImageSourceAdapter,
+                        out var branchReplayResult))
+                    {
+                        RetainedWpfVisualRoot.ClearChildren();
+                        RetainedVisualBranchMap.Clear();
+                        _lastDirtyBranchDamageRects.Clear();
+                        HasLastDirtyBranchDamageRects = false;
+                        return false;
+                    }
+
+                    replayResult = AddReplayResults(replayResult, branchReplayResult);
                 }
 
-                replayResult = AddReplayResults(replayResult, branchReplayResult);
+                if (canComputeDamageRect)
+                {
+                    if (TryComputeConservativeGlobalBounds(branchVisual, out var afterBounds))
+                    {
+                        AddDamageRect(_lastDirtyBranchDamageRects, afterBounds);
+                    }
+                    else
+                    {
+                        canComputeDamageRect = false;
+                    }
+                }
             }
 
             WpfInvalidationTracker.ConsumeDirty();
             RootVisual.Invalidate();
+            HasLastDirtyBranchDamageRects = canComputeDamageRect && _lastDirtyBranchDamageRects.Count > 0;
             result = replayResult;
             return true;
         }
         finally
         {
             Viewport3DTextureCache.EndFrame();
+        }
+    }
+
+    private bool TryUpdateRetainedBranchTransformOnly(
+        ProGpuRetainedDrawingVisual branchVisual,
+        object source)
+    {
+        if (!branchVisual.CanUsePlacementOnlyDirtyUpdate ||
+            branchVisual.BoundTransformSource is not { } transformSource ||
+            !WpfInvalidationTracker.DirtySourceSet.Contains(transformSource) ||
+            !RetainedVisualBranchMap.IsSubtreeDirtyOnlyBySource(
+                branchVisual,
+                WpfInvalidationTracker.DirtySourceSet,
+                transformSource))
+        {
+            return false;
+        }
+
+        if (source is not IPortableVisualStateSource stateSource ||
+            !stateSource.TryGetPortableVisualState(out var visualState) ||
+            !visualState.HasTransform ||
+            !ReferenceEquals(visualState.Transform, transformSource) ||
+            !WpfVisualVisibility.IsVisible(visualState) ||
+            (visualState.HasEffect && visualState.Effect != null) ||
+            (visualState.HasOpacityMask && visualState.OpacityMask != null) ||
+            (visualState.HasCacheMode && visualState.CacheMode != null) ||
+            (visualState.HasClip && ReferenceEquals(visualState.Clip, transformSource)))
+        {
+            return false;
+        }
+
+        if (branchVisual.Context.Commands.Count != 0 &&
+            source is IPortableRenderDataSource renderDataSource &&
+            renderDataSource.TryGetPortableRenderDataSnapshot(out var renderDataSnapshot))
+        {
+            var dependents = renderDataSnapshot.DependentResources;
+            for (var i = 0; i < dependents.Count; i++)
+            {
+                if (ReferenceEquals(dependents[i], transformSource))
+                {
+                    return false;
+                }
+            }
+        }
+
+        if (!WpfResourceResolver.TryAdaptTransformMatrix(transformSource, out Matrix4x4 newTransform))
+        {
+            return false;
+        }
+
+        branchVisual.Transform = newTransform;
+        return true;
+    }
+
+    private static bool TryComputeConservativeGlobalBounds(
+        ProGpuRetainedDrawingVisual visual,
+        out global::ProGPU.Scene.Rect bounds)
+    {
+        bounds = default;
+        if (visual.Effect != null)
+        {
+            return false;
+        }
+
+        // Check ancestors for effects (blur/drop-shadow can expand beyond child bounds).
+        for (var ancestor = visual.Parent; ancestor != null; ancestor = ancestor.Parent)
+        {
+            if (ancestor.Effect != null)
+            {
+                return false;
+            }
+        }
+
+        global::ProGPU.Scene.Rect localRect;
+        if (visual.ClipBounds is { } clip &&
+            float.IsFinite(clip.X) && float.IsFinite(clip.Y) &&
+            float.IsFinite(clip.Width) && float.IsFinite(clip.Height) &&
+            clip.Width >= 0f && clip.Height >= 0f)
+        {
+            localRect = clip;
+        }
+        else if (TryComputeRetainedSubtreeLocalBounds(visual, 0, out var subtreeLocalRect))
+        {
+            localRect = subtreeLocalRect;
+        }
+        else if (visual.Children.Count == 0 &&
+            float.IsFinite(visual.Size.X) && float.IsFinite(visual.Size.Y) &&
+            visual.Size.X > 0f && visual.Size.Y > 0f &&
+            TryGetLocalCommandsBoundsPadding(visual.Context, visual.Size, out float localPad))
+        {
+            localRect = new global::ProGPU.Scene.Rect(
+                -localPad,
+                -localPad,
+                visual.Size.X + localPad * 2f,
+                visual.Size.Y + localPad * 2f);
+        }
+        else
+        {
+            return false;
+        }
+
+        Matrix4x4 globalTransform = visual.GetGlobalTransformMatrix();
+        if (!float.IsFinite(globalTransform.M11) || !float.IsFinite(globalTransform.M12) ||
+            !float.IsFinite(globalTransform.M21) || !float.IsFinite(globalTransform.M22) ||
+            !float.IsFinite(globalTransform.M41) || !float.IsFinite(globalTransform.M42))
+        {
+            return false;
+        }
+
+        Vector2 p0 = Vector2.Transform(new Vector2(localRect.X, localRect.Y), globalTransform);
+        Vector2 p1 = Vector2.Transform(new Vector2(localRect.X + localRect.Width, localRect.Y), globalTransform);
+        Vector2 p2 = Vector2.Transform(new Vector2(localRect.X, localRect.Y + localRect.Height), globalTransform);
+        Vector2 p3 = Vector2.Transform(new Vector2(localRect.X + localRect.Width, localRect.Y + localRect.Height), globalTransform);
+        float minX = MathF.Min(MathF.Min(p0.X, p1.X), MathF.Min(p2.X, p3.X));
+        float maxX = MathF.Max(MathF.Max(p0.X, p1.X), MathF.Max(p2.X, p3.X));
+        float minY = MathF.Min(MathF.Min(p0.Y, p1.Y), MathF.Min(p2.Y, p3.Y));
+        float maxY = MathF.Max(MathF.Max(p0.Y, p1.Y), MathF.Max(p2.Y, p3.Y));
+        bounds = new global::ProGPU.Scene.Rect(minX, minY, MathF.Max(0f, maxX - minX), MathF.Max(0f, maxY - minY));
+        return true;
+    }
+
+    private static bool TryComputeRetainedSubtreeLocalBounds(
+        ProGpuRetainedDrawingVisual visual,
+        int depth,
+        out global::ProGPU.Scene.Rect bounds)
+    {
+        bounds = default;
+        if (depth > 8 || visual.Effect != null || visual.OpacityMask != null)
+        {
+            return false;
+        }
+
+        if (depth > 0 &&
+            visual.ClipBounds is { } clip &&
+            float.IsFinite(clip.X) && float.IsFinite(clip.Y) &&
+            float.IsFinite(clip.Width) && float.IsFinite(clip.Height) &&
+            clip.Width >= 0f && clip.Height >= 0f)
+        {
+            bounds = clip;
+            return true;
+        }
+
+        bool hasRect = false;
+        float minX = float.PositiveInfinity;
+        float minY = float.PositiveInfinity;
+        float maxX = float.NegativeInfinity;
+        float maxY = float.NegativeInfinity;
+
+        if (visual.LocalRenderBounds is { } localBounds)
+        {
+            if (!float.IsFinite(localBounds.X) || !float.IsFinite(localBounds.Y) ||
+                !float.IsFinite(localBounds.Width) || !float.IsFinite(localBounds.Height) ||
+                localBounds.Width < 0f || localBounds.Height < 0f)
+            {
+                return false;
+            }
+
+            if (localBounds.Width > 0f && localBounds.Height > 0f)
+            {
+                minX = localBounds.X;
+                minY = localBounds.Y;
+                maxX = localBounds.X + localBounds.Width;
+                maxY = localBounds.Y + localBounds.Height;
+                hasRect = true;
+            }
+        }
+        else if (visual.Context.Commands.Count != 0)
+        {
+            return false;
+        }
+
+        var children = visual.Children;
+        for (int i = 0; i < children.Count; i++)
+        {
+            var child = children[i];
+            if (!child.IsVisible || child.Opacity <= 0.0001f)
+            {
+                continue;
+            }
+
+            if (child is not ProGpuRetainedDrawingVisual retainedChild ||
+                !TryComputeRetainedSubtreeLocalBounds(retainedChild, depth + 1, out var childBounds))
+            {
+                return false;
+            }
+
+            if (childBounds.Width <= 0f || childBounds.Height <= 0f)
+            {
+                continue;
+            }
+
+            Matrix4x4 childTransform = retainedChild.GetLocalTransform();
+            if (!float.IsFinite(childTransform.M11) || !float.IsFinite(childTransform.M12) ||
+                !float.IsFinite(childTransform.M21) || !float.IsFinite(childTransform.M22) ||
+                !float.IsFinite(childTransform.M41) || !float.IsFinite(childTransform.M42) ||
+                MathF.Abs(childTransform.M14) > 0.0001f || MathF.Abs(childTransform.M24) > 0.0001f ||
+                MathF.Abs(childTransform.M44 - 1f) > 0.0001f)
+            {
+                return false;
+            }
+
+            Vector2 c0 = Vector2.Transform(new Vector2(childBounds.X, childBounds.Y), childTransform);
+            Vector2 c1 = Vector2.Transform(new Vector2(childBounds.X + childBounds.Width, childBounds.Y), childTransform);
+            Vector2 c2 = Vector2.Transform(new Vector2(childBounds.X, childBounds.Y + childBounds.Height), childTransform);
+            Vector2 c3 = Vector2.Transform(new Vector2(childBounds.X + childBounds.Width, childBounds.Y + childBounds.Height), childTransform);
+            float cMinX = MathF.Min(MathF.Min(c0.X, c1.X), MathF.Min(c2.X, c3.X));
+            float cMaxX = MathF.Max(MathF.Max(c0.X, c1.X), MathF.Max(c2.X, c3.X));
+            float cMinY = MathF.Min(MathF.Min(c0.Y, c1.Y), MathF.Min(c2.Y, c3.Y));
+            float cMaxY = MathF.Max(MathF.Max(c0.Y, c1.Y), MathF.Max(c2.Y, c3.Y));
+
+            if (!hasRect)
+            {
+                minX = cMinX;
+                minY = cMinY;
+                maxX = cMaxX;
+                maxY = cMaxY;
+                hasRect = true;
+            }
+            else
+            {
+                if (cMinX < minX) minX = cMinX;
+                if (cMinY < minY) minY = cMinY;
+                if (cMaxX > maxX) maxX = cMaxX;
+                if (cMaxY > maxY) maxY = cMaxY;
+            }
+        }
+
+        bounds = hasRect
+            ? new global::ProGPU.Scene.Rect(minX, minY, MathF.Max(0f, maxX - minX), MathF.Max(0f, maxY - minY))
+            : default;
+        return true;
+    }
+
+    private static bool TryGetLocalCommandsBoundsPadding(
+        global::ProGPU.Scene.DrawingContext context,
+        Vector2 size,
+        out float padding)
+    {
+        padding = 0f;
+        var commands = context.Commands;
+        if (commands.Count > 8)
+        {
+            return false;
+        }
+
+        for (var i = 0; i < commands.Count; i++)
+        {
+            var cmd = commands[i];
+            if (cmd.Transform != default && cmd.Transform != Matrix4x4.Identity)
+            {
+                return false;
+            }
+
+            if (cmd.Type == global::ProGPU.Scene.RenderCommandType.DrawRect ||
+                cmd.Type == global::ProGPU.Scene.RenderCommandType.DrawRoundedRect)
+            {
+                float halfStroke = cmd.Pen is { Thickness: > 0f } pen ? pen.Thickness * 0.5f + 1f : 0f;
+                if (cmd.Rect.X - halfStroke < -2f ||
+                    cmd.Rect.Y - halfStroke < -2f ||
+                    cmd.Rect.X + cmd.Rect.Width + halfStroke > size.X + 2f ||
+                    cmd.Rect.Y + cmd.Rect.Height + halfStroke > size.Y + 2f)
+                {
+                    return false;
+                }
+                padding = MathF.Max(padding, halfStroke + 1f);
+            }
+            else if (cmd.Type == global::ProGPU.Scene.RenderCommandType.DrawPath)
+            {
+                if (cmd.Path == null || !cmd.Path.TryGetBounds(out Vector2 pMin, out Vector2 pMax))
+                {
+                    return false;
+                }
+                float halfStroke = cmd.Pen is { Thickness: > 0f } pen ? pen.Thickness * MathF.Max(1f, pen.MiterLimit) + 1f : 0f;
+                if (pMin.X - halfStroke < -4f ||
+                    pMin.Y - halfStroke < -4f ||
+                    pMax.X + halfStroke > size.X + 4f ||
+                    pMax.Y + halfStroke > size.Y + 4f)
+                {
+                    return false;
+                }
+                padding = MathF.Max(padding, halfStroke + 2f);
+            }
+            else if (cmd.Type == global::ProGPU.Scene.RenderCommandType.DrawGlyphRun ||
+                     cmd.Type == global::ProGPU.Scene.RenderCommandType.DrawText ||
+                     cmd.Type == global::ProGPU.Scene.RenderCommandType.DrawHintedGlyphs)
+            {
+                padding = MathF.Max(padding, 8f);
+            }
+            else
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    private static void AddDamageRect(
+        List<global::ProGPU.Scene.Rect> rects,
+        global::ProGPU.Scene.Rect added)
+    {
+        if (added.Width <= 0f || added.Height <= 0f)
+        {
+            return;
+        }
+
+        for (int i = 0; i < rects.Count; i++)
+        {
+            var a = rects[i];
+            if (a.X <= added.X + added.Width + 2f &&
+                added.X <= a.X + a.Width + 2f &&
+                a.Y <= added.Y + added.Height + 2f &&
+                added.Y <= a.Y + a.Height + 2f)
+            {
+                float x1 = MathF.Min(a.X, added.X);
+                float y1 = MathF.Min(a.Y, added.Y);
+                float x2 = MathF.Max(a.X + a.Width, added.X + added.Width);
+                float y2 = MathF.Max(a.Y + a.Height, added.Y + added.Height);
+                rects[i] = new global::ProGPU.Scene.Rect(x1, y1, MathF.Max(0f, x2 - x1), MathF.Max(0f, y2 - y1));
+                return;
+            }
+        }
+
+        if (rects.Count < 4)
+        {
+            rects.Add(added);
+        }
+        else
+        {
+            // Merge into whichever bucket minimizes combined bounding-box area expansion.
+            int bestIdx = 0;
+            float bestDelta = float.PositiveInfinity;
+            global::ProGPU.Scene.Rect bestMerged = default;
+            for (int i = 0; i < rects.Count; i++)
+            {
+                var a = rects[i];
+                float x1 = MathF.Min(a.X, added.X);
+                float y1 = MathF.Min(a.Y, added.Y);
+                float x2 = MathF.Max(a.X + a.Width, added.X + added.Width);
+                float y2 = MathF.Max(a.Y + a.Height, added.Y + added.Height);
+                float w = MathF.Max(0f, x2 - x1);
+                float h = MathF.Max(0f, y2 - y1);
+                float delta = (w * h) - (a.Width * a.Height);
+                if (delta < bestDelta)
+                {
+                    bestDelta = delta;
+                    bestIdx = i;
+                    bestMerged = new global::ProGPU.Scene.Rect(x1, y1, w, h);
+                }
+            }
+            rects[bestIdx] = bestMerged;
         }
     }
 
@@ -1146,6 +1603,10 @@ public unsafe sealed class ProGpuWpfCompositionTarget : IDisposable
         visual.ClipBounds = null;
         visual.OuterClipBounds = null;
         visual.Effect = null;
+        visual.BoundTransformSource = null;
+        visual.CanUsePlacementOnlyDirtyUpdate = false;
+        visual.ClearLocalRenderBounds();
+        visual.Invalidate();
     }
 
     internal IWpfImageSourceAdapter? CreateFrameImageSourceAdapter(IWpfImageSourceAdapter? imageSourceAdapter, float dpiScale = 1f)

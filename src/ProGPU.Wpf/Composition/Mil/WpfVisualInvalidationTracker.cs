@@ -1,9 +1,13 @@
 using System;
 using System.Collections;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Collections.Specialized;
 using System.ComponentModel;
+using System.Linq.Expressions;
+using System.Reflection;
 using System.Runtime.CompilerServices;
+using System.Threading;
 using ProGPU.Backend;
 using PortableBitmapCacheBrushSource = ProGPU.Wpf.Interop.IPortableBitmapCacheBrushSource;
 using PortableDrawingContentSource = ProGPU.Wpf.Interop.IPortableDrawingContentSource;
@@ -36,7 +40,684 @@ public sealed class WpfVisualInvalidationTracker : IDisposable
     [ThreadStatic]
     private static HashSet<object>? s_enumerateTrackedDependenciesVisited;
 
-    private readonly List<InvalidationSubscription> _subscriptions = new();
+    [Flags]
+    private enum SourceCapabilities : uint
+    {
+        None = 0,
+        VisualState = 1u << 0,
+        VisualLayoutState = 1u << 1,
+        VisualChildren = 1u << 2,
+        RenderData = 1u << 3,
+        DrawingContent = 1u << 4,
+        DrawingImage = 1u << 5,
+        NativeImage = 1u << 6,
+        PenState = 1u << 7,
+        GeometryDrawing = 1u << 8,
+        ImageDrawing = 1u << 9,
+        GlyphRunDrawing = 1u << 10,
+        DrawingGroup = 1u << 11,
+        DrawingGroupChildren = 1u << 12,
+        BitmapCacheBrush = 1u << 13,
+        TileBrush = 1u << 14,
+        ShaderEffect = 1u << 15,
+        Enumerable = 1u << 16,
+        InvalidationSource = 1u << 17,
+        TextureSource = 1u << 18,
+        NotifyPropertyChanged = 1u << 19,
+        NotifyCollectionChanged = 1u << 20,
+        DirectWpfUIElement = 1u << 21,
+        DirectWpfFrameworkElement = 1u << 22,
+        DirectWpfStandardLayoutClip = 1u << 23,
+
+        DependencyEdgesMask =
+            VisualState | VisualLayoutState | VisualChildren | RenderData |
+            DrawingContent | DrawingImage | NativeImage | PenState |
+            GeometryDrawing | ImageDrawing | GlyphRunDrawing | DrawingGroup |
+            BitmapCacheBrush | TileBrush | ShaderEffect | Enumerable,
+
+        SubscriptionEventsMask =
+            InvalidationSource | TextureSource | NotifyPropertyChanged | NotifyCollectionChanged
+    }
+
+    private static readonly ConcurrentDictionary<Type, SourceCapabilities> s_typeCapabilities = new();
+    private static readonly ConditionalWeakTable<object, StrongBox<bool>> s_renderDataHasVisualEdges = new();
+    private static readonly ConditionalWeakTable<object, StrongBox<bool>> s_renderDataHasSubscribableDeps = new();
+
+#pragma warning disable CS0649
+    private struct DirectWpfStateData
+    {
+        public bool HasVisualState;
+        public global::ProGPU.Wpf.Interop.PortableVisualVisibility Visibility;
+        public double OffsetX;
+        public double OffsetY;
+        public object? Transform;
+        public object? Clip;
+        public object? ExplicitUIElementClip;
+        public double Opacity;
+        public object? OpacityMask;
+        public object? Effect;
+        public object? BitmapEffect;
+        public object? BitmapEffectInput;
+        public object? CacheMode;
+        public object? BitmapScalingMode;
+        public object? EdgeMode;
+        public object? ClearTypeHint;
+        public object? TextRenderingMode;
+        public object? TextHintingMode;
+        public IList<double>? GuidelinesX;
+        public IList<double>? GuidelinesY;
+        public bool HasScrollableAreaClip;
+        public double ScrollClipX;
+        public double ScrollClipY;
+        public double ScrollClipWidth;
+        public double ScrollClipHeight;
+        public bool HasLayoutState;
+        public bool IsMeasureAndArrangeValid;
+        public double RenderWidth;
+        public double RenderHeight;
+        public bool ClipToBounds;
+        public object? LayoutClip;
+    }
+#pragma warning restore CS0649
+
+    private delegate void ReadDirectWpfStateDelegate(object source, ref DirectWpfStateData data);
+
+    private static int s_directWpfReaderInitState;
+    private static ReadDirectWpfStateDelegate? s_readDirectWpfState;
+    private static Func<object, object?>? s_getLayoutClip;
+    private static Func<object, bool>? s_isFreezableFrozen;
+    private static Type? s_wpfVisualType;
+    private static Type? s_wpfUIElementType;
+    private static Type? s_wpfFrameworkElementType;
+    private static Type? s_wpfSizeType;
+    private static Assembly? s_presentationCoreAssembly;
+    private static Assembly? s_presentationFrameworkAssembly;
+
+    private static void EnsureDirectWpfReaderInitialized(Type candidateType)
+    {
+        if (Volatile.Read(ref s_directWpfReaderInitState) != 0)
+        {
+            return;
+        }
+
+        // Only attempt initialization once a real WPF UIElement from PresentationCore/PresentationFramework is seen.
+        Type? uiElementType = null;
+        Type? visualType = null;
+        Type? frameworkElementType = null;
+        for (Type? cur = candidateType; cur != null; cur = cur.BaseType)
+        {
+            string? fullName = cur.FullName;
+            if (fullName == "System.Windows.FrameworkElement" && cur.Assembly.GetName().Name == "PresentationFramework")
+            {
+                frameworkElementType = cur;
+            }
+            else if (fullName == "System.Windows.UIElement" && cur.Assembly.GetName().Name == "PresentationCore")
+            {
+                uiElementType = cur;
+            }
+            else if (fullName == "System.Windows.Media.Visual" && cur.Assembly.GetName().Name == "PresentationCore")
+            {
+                visualType = cur;
+                break;
+            }
+        }
+
+        if (visualType == null || uiElementType == null)
+        {
+            return;
+        }
+
+        if (Interlocked.CompareExchange(ref s_directWpfReaderInitState, 1, 0) != 0)
+        {
+            return;
+        }
+
+        try
+        {
+            Assembly coreAsm = visualType.Assembly;
+            Assembly? fwAsm = frameworkElementType?.Assembly;
+            if (fwAsm == null)
+            {
+                foreach (Assembly asm in AppDomain.CurrentDomain.GetAssemblies())
+                {
+                    if (asm.GetName().Name == "PresentationFramework")
+                    {
+                        fwAsm = asm;
+                        frameworkElementType = fwAsm.GetType("System.Windows.FrameworkElement", throwOnError: false);
+                        break;
+                    }
+                }
+            }
+
+            var reader = TryCompileDirectWpfStateReader(coreAsm, fwAsm, visualType, uiElementType, frameworkElementType, out var getLayoutClipDelegate, out var isFreezableFrozenDelegate);
+            if (reader != null)
+            {
+                s_wpfVisualType = visualType;
+                s_wpfUIElementType = uiElementType;
+                s_wpfFrameworkElementType = frameworkElementType;
+                s_wpfSizeType = uiElementType.GetProperty("RenderSize", BindingFlags.Public | BindingFlags.Instance)?.PropertyType;
+                s_presentationCoreAssembly = coreAsm;
+                s_presentationFrameworkAssembly = fwAsm;
+                s_getLayoutClip = getLayoutClipDelegate;
+                s_isFreezableFrozen = isFreezableFrozenDelegate;
+                s_readDirectWpfState = reader;
+            }
+        }
+        catch
+        {
+            // Fall back cleanly to IPortableVisualStateSource on any unexpected runtime shape.
+        }
+        finally
+        {
+            Volatile.Write(ref s_directWpfReaderInitState, 2);
+        }
+    }
+
+    private static ReadDirectWpfStateDelegate? TryCompileDirectWpfStateReader(
+        Assembly coreAsm,
+        Assembly? fwAsm,
+        Type visualType,
+        Type uiElementType,
+        Type? frameworkElementType,
+        out Func<object, object?>? getLayoutClipDelegate,
+        out Func<object, bool>? isFreezableFrozenDelegate)
+    {
+        getLayoutClipDelegate = null;
+        isFreezableFrozenDelegate = null;
+
+        Type? vthType = coreAsm.GetType("System.Windows.Media.VisualTreeHelper", throwOnError: false);
+        Type? renderOptionsType = coreAsm.GetType("System.Windows.Media.RenderOptions", throwOnError: false);
+        Type? textOptionsType = coreAsm.GetType("System.Windows.Media.TextOptions", throwOnError: false);
+        Type? dependencyObjectType = uiElementType.BaseType?.BaseType;
+        while (dependencyObjectType != null && dependencyObjectType.FullName != "System.Windows.DependencyObject")
+        {
+            dependencyObjectType = dependencyObjectType.BaseType;
+        }
+        if (vthType == null || renderOptionsType == null || textOptionsType == null || dependencyObjectType == null)
+        {
+            return null;
+        }
+
+        MethodInfo? getOffset = vthType.GetMethod("GetOffset", BindingFlags.Public | BindingFlags.Static, new[] { visualType });
+        MethodInfo? getTransform = vthType.GetMethod("GetTransform", BindingFlags.Public | BindingFlags.Static, new[] { visualType });
+        MethodInfo? getClip = vthType.GetMethod("GetClip", BindingFlags.Public | BindingFlags.Static, new[] { visualType });
+        MethodInfo? getOpacity = vthType.GetMethod("GetOpacity", BindingFlags.Public | BindingFlags.Static, new[] { visualType });
+        MethodInfo? getOpacityMask = vthType.GetMethod("GetOpacityMask", BindingFlags.Public | BindingFlags.Static, new[] { visualType });
+        MethodInfo? getEffect = vthType.GetMethod("GetEffect", BindingFlags.Public | BindingFlags.Static, new[] { visualType });
+        MethodInfo? getBitmapEffect = vthType.GetMethod("GetBitmapEffect", BindingFlags.Public | BindingFlags.Static, new[] { visualType });
+        MethodInfo? getBitmapEffectInput = vthType.GetMethod("GetBitmapEffectInput", BindingFlags.Public | BindingFlags.Static, new[] { visualType });
+        MethodInfo? getCacheMode = vthType.GetMethod("GetCacheMode", BindingFlags.Public | BindingFlags.Static, new[] { visualType });
+        MethodInfo? getEdgeMode = vthType.GetMethod("GetEdgeMode", BindingFlags.Public | BindingFlags.Static, new[] { visualType });
+        MethodInfo? getGuidelinesX = vthType.GetMethod("GetXSnappingGuidelines", BindingFlags.Public | BindingFlags.Static, new[] { visualType });
+        MethodInfo? getGuidelinesY = vthType.GetMethod("GetYSnappingGuidelines", BindingFlags.Public | BindingFlags.Static, new[] { visualType });
+
+        // Prefer direct Visual uncommon-field getters (matching Visual.TryGetPortableVisualState)
+        // over RenderOptions/TextOptions inherited DependencyProperty lookups.
+        MethodInfo? getVisualBsm = visualType.GetProperty("VisualBitmapScalingMode", BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public)?.GetGetMethod(nonPublic: true);
+        MethodInfo? getVisualCth = visualType.GetProperty("VisualClearTypeHint", BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public)?.GetGetMethod(nonPublic: true);
+        MethodInfo? getVisualTrm = visualType.GetProperty("VisualTextRenderingMode", BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public)?.GetGetMethod(nonPublic: true);
+        MethodInfo? getVisualThm = visualType.GetProperty("VisualTextHintingMode", BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public)?.GetGetMethod(nonPublic: true);
+
+        MethodInfo? getBitmapScalingMode = getVisualBsm ?? renderOptionsType.GetMethod("GetBitmapScalingMode", BindingFlags.Public | BindingFlags.Static, new[] { dependencyObjectType });
+        MethodInfo? getClearTypeHint = getVisualCth ?? renderOptionsType.GetMethod("GetClearTypeHint", BindingFlags.Public | BindingFlags.Static, new[] { dependencyObjectType });
+        MethodInfo? getTextRenderingMode = getVisualTrm ?? textOptionsType.GetMethod("GetTextRenderingMode", BindingFlags.Public | BindingFlags.Static, new[] { dependencyObjectType });
+        MethodInfo? getTextHintingMode = getVisualThm ?? textOptionsType.GetMethod("GetTextHintingMode", BindingFlags.Public | BindingFlags.Static, new[] { dependencyObjectType });
+
+        PropertyInfo? visibilityProp = uiElementType.GetProperty("Visibility", BindingFlags.Public | BindingFlags.Instance);
+        PropertyInfo? renderSizeProp = uiElementType.GetProperty("RenderSize", BindingFlags.Public | BindingFlags.Instance);
+        PropertyInfo? clipToBoundsProp = uiElementType.GetProperty("ClipToBounds", BindingFlags.Public | BindingFlags.Instance);
+        PropertyInfo? uiClipProp = uiElementType.GetProperty("Clip", BindingFlags.Public | BindingFlags.Instance);
+        PropertyInfo? isMeasureValidProp = uiElementType.GetProperty("IsMeasureValid", BindingFlags.Public | BindingFlags.Instance);
+        PropertyInfo? isArrangeValidProp = uiElementType.GetProperty("IsArrangeValid", BindingFlags.Public | BindingFlags.Instance);
+        PropertyInfo? scrollableAreaClipProp = visualType.GetProperty("VisualScrollableAreaClip", BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public);
+
+        if (getOffset == null || getTransform == null || getClip == null || getOpacity == null ||
+            getOpacityMask == null || getEffect == null || getBitmapEffect == null ||
+            getBitmapEffectInput == null || getCacheMode == null || getEdgeMode == null ||
+            getGuidelinesX == null || getGuidelinesY == null || getBitmapScalingMode == null ||
+            getClearTypeHint == null || getTextRenderingMode == null || getTextHintingMode == null ||
+            visibilityProp == null || renderSizeProp == null || clipToBoundsProp == null)
+        {
+            return null;
+        }
+
+        if (fwAsm != null && frameworkElementType != null)
+        {
+            Type? layoutInfoType = fwAsm.GetType("System.Windows.Controls.Primitives.LayoutInformation", throwOnError: false);
+            MethodInfo? getLayoutClip = layoutInfoType?.GetMethod("GetLayoutClip", BindingFlags.Public | BindingFlags.Static, new[] { frameworkElementType });
+            if (getLayoutClip != null)
+            {
+                var lcParam = Expression.Parameter(typeof(object), "source");
+                var lcBody = Expression.Condition(
+                    Expression.TypeIs(lcParam, frameworkElementType),
+                    Expression.Convert(Expression.Call(getLayoutClip, Expression.Convert(lcParam, frameworkElementType)), typeof(object)),
+                    Expression.Constant(null, typeof(object)));
+                getLayoutClipDelegate = Expression.Lambda<Func<object, object?>>(lcBody, lcParam).Compile();
+            }
+        }
+
+        Type? freezableType = coreAsm.GetType("System.Windows.Freezable", throwOnError: false)
+            ?? dependencyObjectType.Assembly.GetType("System.Windows.Freezable", throwOnError: false);
+        PropertyInfo? isFrozenProp = freezableType?.GetProperty("IsFrozen", BindingFlags.Public | BindingFlags.Instance);
+        if (freezableType != null && isFrozenProp != null)
+        {
+            var frzParam = Expression.Parameter(typeof(object), "obj");
+            var frzBody = Expression.AndAlso(
+                Expression.TypeIs(frzParam, freezableType),
+                Expression.Property(Expression.Convert(frzParam, freezableType), isFrozenProp));
+            isFreezableFrozenDelegate = Expression.Lambda<Func<object, bool>>(frzBody, frzParam).Compile();
+        }
+
+        var sourceParam = Expression.Parameter(typeof(object), "source");
+        var dataParam = Expression.Parameter(typeof(DirectWpfStateData).MakeByRefType(), "data");
+        var uiVar = Expression.Variable(uiElementType, "ui");
+        var offsetVar = Expression.Variable(getOffset.ReturnType, "offset");
+        var sizeVar = Expression.Variable(renderSizeProp.PropertyType, "size");
+        var edgeVar = Expression.Variable(getEdgeMode.ReturnType, "edge");
+        var bsmVar = Expression.Variable(getBitmapScalingMode.ReturnType, "bsm");
+        var cthVar = Expression.Variable(getClearTypeHint.ReturnType, "cth");
+        var trmVar = Expression.Variable(getTextRenderingMode.ReturnType, "trm");
+        var thmVar = Expression.Variable(getTextHintingMode.ReturnType, "thm");
+
+        Expression CallGetter(MethodInfo m) => m.IsStatic ? Expression.Call(m, uiVar) : Expression.Call(uiVar, m);
+
+        var stmts = new List<Expression>
+        {
+            Expression.Assign(uiVar, Expression.Convert(sourceParam, uiElementType)),
+            Expression.Assign(Expression.Field(dataParam, nameof(DirectWpfStateData.HasVisualState)), Expression.Constant(true)),
+            Expression.Assign(
+                Expression.Field(dataParam, nameof(DirectWpfStateData.Visibility)),
+                Expression.Convert(
+                    Expression.Convert(Expression.Property(uiVar, visibilityProp), typeof(int)),
+                    typeof(global::ProGPU.Wpf.Interop.PortableVisualVisibility))),
+            Expression.Assign(offsetVar, Expression.Call(getOffset, uiVar)),
+            Expression.Assign(Expression.Field(dataParam, nameof(DirectWpfStateData.OffsetX)), Expression.Property(offsetVar, "X")),
+            Expression.Assign(Expression.Field(dataParam, nameof(DirectWpfStateData.OffsetY)), Expression.Property(offsetVar, "Y")),
+            Expression.Assign(Expression.Field(dataParam, nameof(DirectWpfStateData.Transform)), Expression.Convert(Expression.Call(getTransform, uiVar), typeof(object))),
+            Expression.Assign(Expression.Field(dataParam, nameof(DirectWpfStateData.Clip)), Expression.Convert(Expression.Call(getClip, uiVar), typeof(object))),
+            Expression.Assign(Expression.Field(dataParam, nameof(DirectWpfStateData.Opacity)), Expression.Call(getOpacity, uiVar)),
+            Expression.Assign(Expression.Field(dataParam, nameof(DirectWpfStateData.OpacityMask)), Expression.Convert(Expression.Call(getOpacityMask, uiVar), typeof(object))),
+            Expression.Assign(Expression.Field(dataParam, nameof(DirectWpfStateData.Effect)), Expression.Convert(Expression.Call(getEffect, uiVar), typeof(object))),
+            Expression.Assign(Expression.Field(dataParam, nameof(DirectWpfStateData.BitmapEffect)), Expression.Convert(Expression.Call(getBitmapEffect, uiVar), typeof(object))),
+            Expression.Assign(Expression.Field(dataParam, nameof(DirectWpfStateData.BitmapEffectInput)), Expression.Convert(Expression.Call(getBitmapEffectInput, uiVar), typeof(object))),
+            Expression.Assign(Expression.Field(dataParam, nameof(DirectWpfStateData.CacheMode)), Expression.Convert(Expression.Call(getCacheMode, uiVar), typeof(object))),
+            Expression.Assign(edgeVar, Expression.Call(getEdgeMode, uiVar)),
+            Expression.IfThen(
+                Expression.NotEqual(Expression.Convert(edgeVar, typeof(int)), Expression.Constant(0)),
+                Expression.Assign(Expression.Field(dataParam, nameof(DirectWpfStateData.EdgeMode)), Expression.Convert(edgeVar, typeof(object)))),
+            Expression.Assign(bsmVar, CallGetter(getBitmapScalingMode)),
+            Expression.IfThen(
+                Expression.NotEqual(Expression.Convert(bsmVar, typeof(int)), Expression.Constant(0)),
+                Expression.Assign(Expression.Field(dataParam, nameof(DirectWpfStateData.BitmapScalingMode)), Expression.Convert(bsmVar, typeof(object)))),
+            Expression.Assign(cthVar, CallGetter(getClearTypeHint)),
+            Expression.IfThen(
+                Expression.NotEqual(Expression.Convert(cthVar, typeof(int)), Expression.Constant(0)),
+                Expression.Assign(Expression.Field(dataParam, nameof(DirectWpfStateData.ClearTypeHint)), Expression.Convert(cthVar, typeof(object)))),
+            Expression.Assign(trmVar, CallGetter(getTextRenderingMode)),
+            Expression.IfThen(
+                Expression.NotEqual(Expression.Convert(trmVar, typeof(int)), Expression.Constant(0)),
+                Expression.Assign(Expression.Field(dataParam, nameof(DirectWpfStateData.TextRenderingMode)), Expression.Convert(trmVar, typeof(object)))),
+            Expression.Assign(thmVar, CallGetter(getTextHintingMode)),
+            Expression.IfThen(
+                Expression.NotEqual(Expression.Convert(thmVar, typeof(int)), Expression.Constant(0)),
+                Expression.Assign(Expression.Field(dataParam, nameof(DirectWpfStateData.TextHintingMode)), Expression.Convert(thmVar, typeof(object)))),
+            Expression.Assign(Expression.Field(dataParam, nameof(DirectWpfStateData.GuidelinesX)), Expression.TypeAs(Expression.Call(getGuidelinesX, uiVar), typeof(IList<double>))),
+            Expression.Assign(Expression.Field(dataParam, nameof(DirectWpfStateData.GuidelinesY)), Expression.TypeAs(Expression.Call(getGuidelinesY, uiVar), typeof(IList<double>))),
+            Expression.Assign(Expression.Field(dataParam, nameof(DirectWpfStateData.HasLayoutState)), Expression.Constant(true)),
+            Expression.Assign(sizeVar, Expression.Property(uiVar, renderSizeProp)),
+            Expression.Assign(Expression.Field(dataParam, nameof(DirectWpfStateData.RenderWidth)), Expression.Property(sizeVar, "Width")),
+            Expression.Assign(Expression.Field(dataParam, nameof(DirectWpfStateData.RenderHeight)), Expression.Property(sizeVar, "Height")),
+            Expression.Assign(Expression.Field(dataParam, nameof(DirectWpfStateData.ClipToBounds)), Expression.Property(uiVar, clipToBoundsProp))
+        };
+
+        if (isMeasureValidProp != null && isArrangeValidProp != null)
+        {
+            stmts.Add(Expression.Assign(
+                Expression.Field(dataParam, nameof(DirectWpfStateData.IsMeasureAndArrangeValid)),
+                Expression.AndAlso(
+                    Expression.Property(uiVar, isMeasureValidProp),
+                    Expression.Property(uiVar, isArrangeValidProp))));
+        }
+
+        if (uiClipProp != null)
+        {
+            stmts.Add(Expression.IfThen(
+                Expression.NotEqual(
+                    Expression.Field(dataParam, nameof(DirectWpfStateData.Clip)),
+                    Expression.Constant(null, typeof(object))),
+                Expression.Assign(
+                    Expression.Field(dataParam, nameof(DirectWpfStateData.ExplicitUIElementClip)),
+                    Expression.Convert(Expression.Property(uiVar, uiClipProp), typeof(object)))));
+        }
+
+        var vars = new List<ParameterExpression>
+        {
+            uiVar, offsetVar, sizeVar, edgeVar, bsmVar, cthVar, trmVar, thmVar
+        };
+
+        if (scrollableAreaClipProp?.GetGetMethod(nonPublic: true) is { } getScrollableAreaClip &&
+            Nullable.GetUnderlyingType(scrollableAreaClipProp.PropertyType) is { } scrollRectType)
+        {
+            var scrollClipVar = Expression.Variable(scrollableAreaClipProp.PropertyType, "scrollClip");
+            var scrollRectVar = Expression.Variable(scrollRectType, "scrollRect");
+            vars.Add(scrollClipVar);
+            vars.Add(scrollRectVar);
+            stmts.Add(Expression.Assign(scrollClipVar, Expression.Call(uiVar, getScrollableAreaClip)));
+            stmts.Add(
+                Expression.IfThen(
+                    Expression.Property(scrollClipVar, "HasValue"),
+                    Expression.Block(
+                        Expression.Assign(scrollRectVar, Expression.Property(scrollClipVar, "Value")),
+                        Expression.Assign(Expression.Field(dataParam, nameof(DirectWpfStateData.HasScrollableAreaClip)), Expression.Constant(true)),
+                        Expression.Assign(Expression.Field(dataParam, nameof(DirectWpfStateData.ScrollClipX)), Expression.Property(scrollRectVar, "X")),
+                        Expression.Assign(Expression.Field(dataParam, nameof(DirectWpfStateData.ScrollClipY)), Expression.Property(scrollRectVar, "Y")),
+                        Expression.Assign(Expression.Field(dataParam, nameof(DirectWpfStateData.ScrollClipWidth)), Expression.Property(scrollRectVar, "Width")),
+                        Expression.Assign(Expression.Field(dataParam, nameof(DirectWpfStateData.ScrollClipHeight)), Expression.Property(scrollRectVar, "Height")))));
+        }
+
+        var body = Expression.Block(vars, stmts);
+        return Expression.Lambda<ReadDirectWpfStateDelegate>(body, sourceParam, dataParam).Compile();
+    }
+
+    private static SourceCapabilities GetSourceCapabilities(object source)
+    {
+        Type type = source.GetType();
+        if (s_typeCapabilities.TryGetValue(type, out SourceCapabilities cached))
+        {
+            return cached;
+        }
+
+        SourceCapabilities caps = SourceCapabilities.None;
+        if (source is PortableVisualStateSource) caps |= SourceCapabilities.VisualState;
+        if (source is PortableVisualLayoutStateSource) caps |= SourceCapabilities.VisualLayoutState;
+        if (source is PortableVisualChildrenSource) caps |= SourceCapabilities.VisualChildren;
+        if (source is PortableRenderDataSource) caps |= SourceCapabilities.RenderData;
+        if (source is PortableDrawingContentSource) caps |= SourceCapabilities.DrawingContent;
+        if (source is PortableDrawingImageSource) caps |= SourceCapabilities.DrawingImage;
+        if (source is PortableNativeImageSource) caps |= SourceCapabilities.NativeImage;
+        if (source is global::ProGPU.Wpf.Interop.IPortablePenStateSource) caps |= SourceCapabilities.PenState;
+        if (source is PortableGeometryDrawingStateSource) caps |= SourceCapabilities.GeometryDrawing;
+        if (source is PortableImageDrawingStateSource) caps |= SourceCapabilities.ImageDrawing;
+        if (source is PortableGlyphRunDrawingStateSource) caps |= SourceCapabilities.GlyphRunDrawing;
+        if (source is PortableDrawingGroupStateSource) caps |= SourceCapabilities.DrawingGroup;
+        if (source is PortableDrawingGroupChildrenSource) caps |= SourceCapabilities.DrawingGroupChildren;
+        if (source is PortableBitmapCacheBrushSource) caps |= SourceCapabilities.BitmapCacheBrush;
+        if (source is PortableTileBrushSource) caps |= SourceCapabilities.TileBrush;
+        if (source is PortableShaderEffectSource) caps |= SourceCapabilities.ShaderEffect;
+        if (source is IEnumerable) caps |= SourceCapabilities.Enumerable;
+        if (source is PortableInvalidationSource) caps |= SourceCapabilities.InvalidationSource;
+        if (source is IProGpuInvalidatingTextureSource) caps |= SourceCapabilities.TextureSource;
+        if (source is INotifyPropertyChanged) caps |= SourceCapabilities.NotifyPropertyChanged;
+        if (source is INotifyCollectionChanged) caps |= SourceCapabilities.NotifyCollectionChanged;
+
+        if ((caps & (SourceCapabilities.VisualState | SourceCapabilities.VisualLayoutState)) ==
+            (SourceCapabilities.VisualState | SourceCapabilities.VisualLayoutState))
+        {
+            EnsureDirectWpfReaderInitialized(type);
+            if (s_readDirectWpfState != null &&
+                s_wpfUIElementType != null &&
+                s_wpfUIElementType.IsAssignableFrom(type) &&
+                UsesStandardWpfPortableStateImplementation(type))
+            {
+                caps |= SourceCapabilities.DirectWpfUIElement;
+                if (s_wpfFrameworkElementType != null && s_wpfFrameworkElementType.IsAssignableFrom(type))
+                {
+                    caps |= SourceCapabilities.DirectWpfFrameworkElement;
+                    MethodInfo? getLayoutClipMethod = s_wpfSizeType != null
+                        ? type.GetMethod(
+                            "GetLayoutClip",
+                            BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public,
+                            binder: null,
+                            types: new[] { s_wpfSizeType },
+                            modifiers: null)
+                        : null;
+                    if (getLayoutClipMethod != null &&
+                        (getLayoutClipMethod.DeclaringType == s_wpfFrameworkElementType ||
+                         getLayoutClipMethod.DeclaringType == s_wpfUIElementType))
+                    {
+                        caps |= SourceCapabilities.DirectWpfStandardLayoutClip;
+                    }
+                }
+            }
+        }
+
+        s_typeCapabilities.TryAdd(type, caps);
+        return caps;
+    }
+
+    private static bool UsesStandardWpfPortableStateImplementation(Type type)
+    {
+        if (type.Assembly == s_presentationCoreAssembly ||
+            type.Assembly == s_presentationFrameworkAssembly)
+        {
+            return true;
+        }
+
+        try
+        {
+            InterfaceMapping stateMap = type.GetInterfaceMap(typeof(PortableVisualStateSource));
+            for (int i = 0; i < stateMap.TargetMethods.Length; i++)
+            {
+                Assembly? asm = stateMap.TargetMethods[i].DeclaringType?.Assembly;
+                if (asm != s_presentationCoreAssembly && asm != s_presentationFrameworkAssembly)
+                {
+                    return false;
+                }
+            }
+
+            InterfaceMapping layoutMap = type.GetInterfaceMap(typeof(PortableVisualLayoutStateSource));
+            for (int i = 0; i < layoutMap.TargetMethods.Length; i++)
+            {
+                Assembly? asm = layoutMap.TargetMethods[i].DeclaringType?.Assembly;
+                if (asm != s_presentationCoreAssembly && asm != s_presentationFrameworkAssembly)
+                {
+                    return false;
+                }
+            }
+
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private static bool RenderDataHasVisualEdges(global::ProGPU.Wpf.Interop.PortableRenderDataSnapshot snapshot)
+    {
+        if (s_renderDataHasVisualEdges.TryGetValue(snapshot, out StrongBox<bool>? cached))
+        {
+            return cached.Value;
+        }
+
+        bool hasEdges = false;
+        var dependents = snapshot.DependentResources;
+        for (int i = 0; i < dependents.Count; i++)
+        {
+            object? dep = dependents[i];
+            if (dep == null || IsTerminalValue(dep))
+            {
+                continue;
+            }
+
+            SourceCapabilities depCaps = GetSourceCapabilities(dep);
+            if ((depCaps & SourceCapabilities.DependencyEdgesMask) == 0)
+            {
+                continue;
+            }
+
+            // A Pen whose brush has no dependency edges (e.g. SolidColorBrush) cannot reach any visual.
+            if (depCaps == (depCaps & (SourceCapabilities.PenState | SourceCapabilities.SubscriptionEventsMask)) &&
+                dep is global::ProGPU.Wpf.Interop.IPortablePenStateSource penSource &&
+                penSource.TryGetPortablePenState(out var penState))
+            {
+                object? brush = penState.Brush;
+                if (brush == null || IsTerminalValue(brush) ||
+                    (GetSourceCapabilities(brush) & SourceCapabilities.DependencyEdgesMask) == 0)
+                {
+                    continue;
+                }
+            }
+
+            hasEdges = true;
+            break;
+        }
+
+        s_renderDataHasVisualEdges.AddOrUpdate(snapshot, new StrongBox<bool>(hasEdges));
+        return hasEdges;
+    }
+
+    private static bool RenderDataHasSubscribableOrVisualDeps(global::ProGPU.Wpf.Interop.PortableRenderDataSnapshot snapshot)
+    {
+        if (s_renderDataHasSubscribableDeps.TryGetValue(snapshot, out StrongBox<bool>? cached))
+        {
+            return cached.Value;
+        }
+
+        bool hasSubscribable = false;
+        var dependents = snapshot.DependentResources;
+        for (int i = 0; i < dependents.Count; i++)
+        {
+            object? dep = dependents[i];
+            if (dep == null || IsTerminalValue(dep))
+            {
+                continue;
+            }
+
+            SourceCapabilities depCaps = GetSourceCapabilities(dep);
+            bool hasOtherEvents = (depCaps & (SourceCapabilities.TextureSource |
+                                              SourceCapabilities.NotifyPropertyChanged |
+                                              SourceCapabilities.NotifyCollectionChanged)) != 0;
+            bool isFrozen = s_isFreezableFrozen != null && s_isFreezableFrozen(dep);
+            bool canSubscribe = hasOtherEvents ||
+                ((depCaps & SourceCapabilities.InvalidationSource) != 0 && !isFrozen);
+            if (canSubscribe)
+            {
+                hasSubscribable = true;
+                break;
+            }
+
+            if ((depCaps & SourceCapabilities.DependencyEdgesMask) == 0)
+            {
+                continue;
+            }
+
+            // A frozen Pen whose brush is frozen and has no dependency edges cannot invalidate or reach visuals.
+            if (depCaps == (depCaps & (SourceCapabilities.PenState | SourceCapabilities.SubscriptionEventsMask)) &&
+                dep is global::ProGPU.Wpf.Interop.IPortablePenStateSource penSource &&
+                penSource.TryGetPortablePenState(out var penState))
+            {
+                object? brush = penState.Brush;
+                if (brush == null || IsTerminalValue(brush))
+                {
+                    continue;
+                }
+
+                SourceCapabilities brushCaps = GetSourceCapabilities(brush);
+                bool brushFrozen = s_isFreezableFrozen != null && s_isFreezableFrozen(brush);
+                bool brushCanSub =
+                    (brushCaps & (SourceCapabilities.TextureSource |
+                                  SourceCapabilities.NotifyPropertyChanged |
+                                  SourceCapabilities.NotifyCollectionChanged)) != 0 ||
+                    ((brushCaps & SourceCapabilities.InvalidationSource) != 0 && !brushFrozen);
+                if (!brushCanSub && (brushCaps & SourceCapabilities.DependencyEdgesMask) == 0)
+                {
+                    continue;
+                }
+            }
+
+            hasSubscribable = true;
+            break;
+        }
+
+        s_renderDataHasSubscribableDeps.AddOrUpdate(snapshot, new StrongBox<bool>(hasSubscribable));
+        return hasSubscribable;
+    }
+
+    private static void ResolveDirectLayoutClip(
+        object source,
+        SourceCapabilities caps,
+        in DirectWpfStateData directData,
+        bool hasPreviousState,
+        in VisualStateSnapshot previousState,
+        out bool reusePreviousKey,
+        out object? layoutClip)
+    {
+        reusePreviousKey = false;
+        layoutClip = null;
+        if ((caps & SourceCapabilities.DirectWpfFrameworkElement) == 0)
+        {
+            return;
+        }
+
+        if ((caps & SourceCapabilities.DirectWpfStandardLayoutClip) != 0)
+        {
+            if (!directData.IsMeasureAndArrangeValid || directData.Clip == null)
+            {
+                return;
+            }
+
+            // When UIElement.Clip is null, UIElement.ensureClip stores the exact
+            // FrameworkElement.GetLayoutClip geometry directly in VisualClip (directData.Clip),
+            // avoiding per-frame LayoutInformation.GetLayoutClip RectangleGeometry allocations.
+            if (directData.ExplicitUIElementClip == null)
+            {
+                if (hasPreviousState &&
+                    previousState.HasLayoutClipProperty &&
+                    ReferenceEquals(previousState.ClipReference, directData.Clip))
+                {
+                    reusePreviousKey = true;
+                    return;
+                }
+
+                layoutClip = directData.Clip;
+                return;
+            }
+
+            if (hasPreviousState &&
+                previousState.HasLayoutClipProperty &&
+                ReferenceEquals(previousState.ClipReference, directData.Clip) &&
+                previousState.ClipToBounds == directData.ClipToBounds &&
+                previousState.RenderWidth.Equals(directData.RenderWidth) &&
+                previousState.RenderHeight.Equals(directData.RenderHeight))
+            {
+                reusePreviousKey = true;
+                return;
+            }
+        }
+
+        layoutClip = s_getLayoutClip?.Invoke(source);
+    }
+
+    private sealed class SourceSubscriptionEntry
+    {
+        public InvalidationSubscription First;
+        public InvalidationSubscription Second;
+        public InvalidationSubscription Third;
+        public int Count;
+
+        public void Add(InvalidationSubscription subscription)
+        {
+            switch (Count)
+            {
+                case 0: First = subscription; break;
+                case 1: Second = subscription; break;
+                default: Third = subscription; break;
+            }
+            Count++;
+        }
+
+        public void DisposeAll()
+        {
+            if (Count >= 3) Third.Dispose();
+            if (Count >= 2) Second.Dispose();
+            if (Count >= 1) First.Dispose();
+            Count = 0;
+        }
+    }
+
+    private readonly Dictionary<object, SourceSubscriptionEntry> _subscriptionsBySource = new(ReferenceEqualityComparer.Instance);
+    private int _subscriptionCount;
     private readonly Dictionary<object, VisualStateSnapshot> _visualStateSnapshots = new(ReferenceEqualityComparer.Instance);
     private readonly Dictionary<object, object?[]> _visualChildrenSnapshots = new(ReferenceEqualityComparer.Instance);
     private readonly HashSet<object> _dirtySources = new(ReferenceEqualityComparer.Instance);
@@ -44,6 +725,8 @@ public sealed class WpfVisualInvalidationTracker : IDisposable
     private readonly HashSet<object> _visualStateTraversalVisited = new(ReferenceEqualityComparer.Instance);
     private readonly HashSet<object> _visualChildrenCurrentSources = new(ReferenceEqualityComparer.Instance);
     private readonly HashSet<object> _subscriptionTraversalVisited = new(ReferenceEqualityComparer.Instance);
+    private readonly HashSet<object> _pendingSourceRefreshes = new(ReferenceEqualityComparer.Instance);
+    private readonly HashSet<object> _sourcesWithSubscribedRenderDataDeps = new(ReferenceEqualityComparer.Instance);
     private object? _root;
     private object? _lastDirtySource;
     private bool _isDirty;
@@ -56,7 +739,7 @@ public sealed class WpfVisualInvalidationTracker : IDisposable
 
     public bool IsDirty => _isDirty;
 
-    public int SubscriptionCount => _subscriptions.Count;
+    public int SubscriptionCount => _subscriptionCount;
 
     public int VisualStateSnapshotCount => _visualStateSnapshots.Count;
 
@@ -192,13 +875,14 @@ public sealed class WpfVisualInvalidationTracker : IDisposable
         _visualChildrenCurrentSources.Clear();
         try
         {
-            CollectVisualStateAndChildrenChanges(
+            bool structureOrReferenceChanged = CollectVisualStateAndChildrenChanges(
                 _root,
                 _visualStateSnapshots,
                 _visualChildrenSnapshots,
                 _visualChildrenCurrentSources,
                 _changedSources,
                 _visualStateTraversalVisited);
+            int beforeRemoved = _changedSources.Count;
             CollectRemovedVisualStateSources(
                 _visualStateSnapshots,
                 _visualStateTraversalVisited,
@@ -207,13 +891,24 @@ public sealed class WpfVisualInvalidationTracker : IDisposable
                 _visualChildrenSnapshots,
                 _visualChildrenCurrentSources,
                 _changedSources);
+            if (_changedSources.Count != beforeRemoved)
+            {
+                structureOrReferenceChanged = true;
+            }
 
             if (_changedSources.Count == 0)
             {
                 return _isDirty;
             }
 
-            MarkDirtyListAndRefresh(_changedSources);
+            if (structureOrReferenceChanged)
+            {
+                MarkDirtyListAndRefresh(_changedSources);
+            }
+            else
+            {
+                MarkDirtyListWithoutRefresh(_changedSources);
+            }
             return true;
         }
         finally
@@ -270,6 +965,8 @@ public sealed class WpfVisualInvalidationTracker : IDisposable
         _visualStateTraversalVisited.Clear();
         _visualChildrenCurrentSources.Clear();
         _subscriptionTraversalVisited.Clear();
+        _pendingSourceRefreshes.Clear();
+        _sourcesWithSubscribedRenderDataDeps.Clear();
         _root = null;
         _lastDirtySource = null;
         _isDirty = false;
@@ -284,7 +981,27 @@ public sealed class WpfVisualInvalidationTracker : IDisposable
     private void MarkDirtyAndRefresh(object? source)
     {
         MarkDirty(source);
-        RequestSubscriptionRefresh();
+        if (source == null)
+        {
+            RequestSubscriptionRefresh();
+            return;
+        }
+
+        SourceCapabilities caps = GetSourceCapabilities(source);
+        if ((caps & SourceCapabilities.DependencyEdgesMask) != 0)
+        {
+            if ((caps & SourceCapabilities.DirectWpfUIElement) != 0 && !_subscriptionsNeedRefresh)
+            {
+                if (_root != null)
+                {
+                    _pendingSourceRefreshes.Add(source);
+                }
+            }
+            else
+            {
+                RequestSubscriptionRefresh();
+            }
+        }
     }
 
     private void MarkDirtyListAndRefresh(IReadOnlyList<object> sources)
@@ -299,6 +1016,17 @@ public sealed class WpfVisualInvalidationTracker : IDisposable
         RequestSubscriptionRefresh();
     }
 
+    private void MarkDirtyListWithoutRefresh(IReadOnlyList<object> sources)
+    {
+        var shouldRaiseInvalidated = false;
+        for (var i = 0; i < sources.Count; i++)
+        {
+            shouldRaiseInvalidated |= MarkDirtyCore(sources[i]);
+        }
+
+        RaiseInvalidatedIfNeeded(shouldRaiseInvalidated);
+    }
+
     private void RequestSubscriptionRefresh()
     {
         if (_root != null)
@@ -310,6 +1038,48 @@ public sealed class WpfVisualInvalidationTracker : IDisposable
     private void RefreshSubscriptionsIfNeeded()
     {
         if (_subscriptionsNeedRefresh)
+        {
+            _pendingSourceRefreshes.Clear();
+            RefreshSubscriptions();
+            return;
+        }
+
+        if (_pendingSourceRefreshes.Count == 0 || _root == null)
+        {
+            return;
+        }
+
+        bool needsFullRefresh = false;
+        foreach (object dirtySource in _pendingSourceRefreshes)
+        {
+            if (_sourcesWithSubscribedRenderDataDeps.Contains(dirtySource))
+            {
+                needsFullRefresh = true;
+                break;
+            }
+
+            SourceCapabilities caps = GetSourceCapabilities(dirtySource);
+            if ((caps & SourceCapabilities.DrawingContent) != 0 &&
+                dirtySource is PortableDrawingContentSource drawingContentSource &&
+                drawingContentSource.TryGetPortableDrawingContent(out var drawingContent) &&
+                drawingContent != null)
+            {
+                needsFullRefresh = true;
+                break;
+            }
+
+            if ((caps & SourceCapabilities.RenderData) != 0 &&
+                dirtySource is PortableRenderDataSource renderDataSource &&
+                renderDataSource.TryGetPortableRenderDataSnapshot(out var renderDataSnapshot) &&
+                RenderDataHasSubscribableOrVisualDeps(renderDataSnapshot))
+            {
+                needsFullRefresh = true;
+                break;
+            }
+        }
+
+        _pendingSourceRefreshes.Clear();
+        if (needsFullRefresh)
         {
             RefreshSubscriptions();
         }
@@ -332,9 +1102,7 @@ public sealed class WpfVisualInvalidationTracker : IDisposable
         try
         {
             _subscriptionsNeedRefresh = false;
-            ClearSubscriptions();
-            _visualStateSnapshots.Clear();
-            SubscribeGraph(_root);
+            SubscribeGraph(_root, incrementalRefresh: true);
         }
         finally
         {
@@ -342,13 +1110,19 @@ public sealed class WpfVisualInvalidationTracker : IDisposable
         }
     }
 
-    private void SubscribeGraph(object root)
+    private void SubscribeGraph(object root, bool incrementalRefresh = false)
     {
         _subscriptionTraversalVisited.Clear();
         _visualChildrenCurrentSources.Clear();
+        _sourcesWithSubscribedRenderDataDeps.Clear();
         try
         {
             SubscribeObject(root, _subscriptionTraversalVisited);
+            if (incrementalRefresh)
+            {
+                RemoveStaleSubscriptions(_subscriptionTraversalVisited);
+                RemoveStaleVisualStateSnapshots(_visualStateSnapshots, _subscriptionTraversalVisited);
+            }
             RemoveStaleVisualChildrenSnapshots(_visualChildrenSnapshots, _visualChildrenCurrentSources);
         }
         finally
@@ -365,28 +1139,119 @@ public sealed class WpfVisualInvalidationTracker : IDisposable
             return;
         }
 
-        SubscribeInvalidationEvents(source);
-        CaptureVisualStateSnapshot(source);
-        CaptureVisualChildrenSnapshot(source);
-
-        if (source is INotifyCollectionChanged collectionChanged)
+        SourceCapabilities caps = GetSourceCapabilities(source);
+        if ((caps & SourceCapabilities.SubscriptionEventsMask) != 0 &&
+            !_subscriptionsBySource.ContainsKey(source))
         {
-            var handlerTarget = new CollectionChangedInvalidationHandler(this, source);
-            NotifyCollectionChangedEventHandler handler = handlerTarget.OnCollectionChanged;
-            if (TrySubscribeCollectionChanged(collectionChanged, handler))
+            SubscribeInvalidationEvents(source, caps);
+        }
+
+        bool hasVisualState = false;
+        PortableVisualState? fetchedVisualState = null;
+        bool hasLayoutState = false;
+        PortableVisualLayoutState? fetchedLayoutState = null;
+        bool usedDirectReader = false;
+        DirectWpfStateData directData = default;
+
+        if ((caps & SourceCapabilities.DirectWpfUIElement) != 0 && s_readDirectWpfState != null)
+        {
+            s_readDirectWpfState(source, ref directData);
+            usedDirectReader = true;
+            bool hasExistingState = _visualStateSnapshots.TryGetValue(source, out var existingState);
+            ResolveDirectLayoutClip(
+                source,
+                caps,
+                in directData,
+                hasExistingState,
+                in existingState,
+                out bool reuseLayoutClipKey,
+                out object? resolvedLayoutClip);
+            directData.LayoutClip = resolvedLayoutClip;
+            if (BuildVisualStateSnapshotFromDirect(
+                    in directData,
+                    existingState.LayoutClip,
+                    reuseLayoutClipKey,
+                    existingState.SnappingGuidelinesX,
+                    existingState.SnappingGuidelinesY,
+                    out var snapshot))
             {
-                _subscriptions.Add(InvalidationSubscription.ForCollectionChanged(collectionChanged, handler));
+                _visualStateSnapshots[source] = snapshot;
+            }
+            else
+            {
+                _visualStateSnapshots.Remove(source);
+            }
+        }
+        else
+        {
+            PortableVisualState? visualState = null;
+            hasVisualState = (caps & SourceCapabilities.VisualState) != 0 &&
+                TryGetPortableVisualState(source, out visualState);
+            fetchedVisualState = hasVisualState ? visualState : null;
+
+            PortableVisualLayoutState? layoutState = null;
+            hasLayoutState = (caps & SourceCapabilities.VisualLayoutState) != 0 &&
+                TryGetPortableVisualLayoutState(source, out layoutState);
+            fetchedLayoutState = hasLayoutState ? layoutState : null;
+
+            if ((hasVisualState || hasLayoutState) &&
+                BuildVisualStateSnapshot(
+                    hasVisualState,
+                    fetchedVisualState,
+                    hasLayoutState,
+                    fetchedLayoutState,
+                    _visualStateSnapshots.TryGetValue(source, out var existingState)
+                        ? existingState.LayoutClip
+                        : default,
+                    out var snapshot))
+            {
+                _visualStateSnapshots[source] = snapshot;
+            }
+            else
+            {
+                _visualStateSnapshots.Remove(source);
             }
         }
 
-        if (source is IEnumerable collection)
+        if ((caps & SourceCapabilities.VisualChildren) != 0)
+        {
+            CaptureVisualChildrenSnapshot(source);
+        }
+
+        if ((caps & SourceCapabilities.Enumerable) != 0 && source is IEnumerable collection)
         {
             var collectionState = new SubscribeDependencyState(this, visited);
             VisitCollectionItems(collection, ref collectionState, default(SubscribeDependencyVisitor));
         }
 
-        var dependencyState = new SubscribeDependencyState(this, visited);
-        VisitPortableDependencies(source, ref dependencyState, default(SubscribeDependencyVisitor));
+        if ((caps & SourceCapabilities.DependencyEdgesMask) != 0)
+        {
+            var dependencyState = new SubscribeDependencyState(this, visited);
+            if (usedDirectReader)
+            {
+                VisitPortableDependenciesWithDirect(
+                    source,
+                    caps,
+                    in directData,
+                    skipVisualFreeRenderData: false,
+                    subscribedRenderDataSources: _sourcesWithSubscribedRenderDataDeps,
+                    ref dependencyState,
+                    default(SubscribeDependencyVisitor));
+            }
+            else
+            {
+                VisitPortableDependenciesWithPreFetched(
+                    source,
+                    caps,
+                    hasVisualState,
+                    fetchedVisualState,
+                    hasLayoutState,
+                    fetchedLayoutState,
+                    skipVisualFreeRenderData: false,
+                    ref dependencyState,
+                    default(SubscribeDependencyVisitor));
+            }
+        }
     }
 
     private void CaptureVisualStateSnapshot(object source)
@@ -409,7 +1274,7 @@ public sealed class WpfVisualInvalidationTracker : IDisposable
         }
     }
 
-    private static void CollectVisualStateAndChildrenChanges(
+    private static bool CollectVisualStateAndChildrenChanges(
         object root,
         Dictionary<object, VisualStateSnapshot> previousStates,
         Dictionary<object, object?[]> previousChildren,
@@ -419,13 +1284,16 @@ public sealed class WpfVisualInvalidationTracker : IDisposable
     {
         currentChildrenSources.Clear();
         visited.Clear();
+        bool structureOrReferenceChanged = false;
         CaptureObjectVisualStateAndChildren(
             root,
             previousStates,
             previousChildren,
             currentChildrenSources,
             changedSources,
-            visited);
+            visited,
+            ref structureOrReferenceChanged);
+        return structureOrReferenceChanged;
     }
 
     private static void CaptureObjectVisualStateAndChildren(
@@ -434,45 +1302,119 @@ public sealed class WpfVisualInvalidationTracker : IDisposable
         Dictionary<object, object?[]> previousChildren,
         HashSet<object> currentChildrenSources,
         List<object> changedSources,
-        HashSet<object> visited)
+        HashSet<object> visited,
+        ref bool structureOrReferenceChanged)
     {
         if (source == null || IsTerminalValue(source) || !visited.Add(source))
         {
             return;
         }
 
+        SourceCapabilities caps = GetSourceCapabilities(source);
+        if ((caps & SourceCapabilities.DependencyEdgesMask) == 0)
+        {
+            return;
+        }
+
         bool hasPreviousState = previousStates.TryGetValue(source, out var previousState);
-        if (TryReadVisualStateSnapshot(source, out var snapshot, previousState.LayoutClip))
+        bool hasPortableVisualState = false;
+        PortableVisualState? fetchedVisualState = null;
+        bool hasPortableLayoutState = false;
+        PortableVisualLayoutState? fetchedLayoutState = null;
+        bool usedDirectReader = false;
+        DirectWpfStateData directData = default;
+        VisualStateSnapshot snapshot;
+        bool hasSnapshot;
+
+        if ((caps & SourceCapabilities.DirectWpfUIElement) != 0 && s_readDirectWpfState != null)
+        {
+            s_readDirectWpfState(source, ref directData);
+            usedDirectReader = true;
+            ResolveDirectLayoutClip(
+                source,
+                caps,
+                in directData,
+                hasPreviousState,
+                in previousState,
+                out bool reuseLayoutClipKey,
+                out object? resolvedLayoutClip);
+            directData.LayoutClip = resolvedLayoutClip;
+            hasSnapshot = BuildVisualStateSnapshotFromDirect(
+                in directData,
+                previousState.LayoutClip,
+                reuseLayoutClipKey,
+                previousState.SnappingGuidelinesX,
+                previousState.SnappingGuidelinesY,
+                out snapshot);
+        }
+        else if ((caps & (SourceCapabilities.VisualState | SourceCapabilities.VisualLayoutState)) != 0)
+        {
+            PortableVisualState? visualState = null;
+            hasPortableVisualState = (caps & SourceCapabilities.VisualState) != 0 &&
+                TryGetPortableVisualState(source, out visualState);
+            fetchedVisualState = hasPortableVisualState ? visualState : null;
+
+            PortableVisualLayoutState? layoutState = null;
+            hasPortableLayoutState = (caps & SourceCapabilities.VisualLayoutState) != 0 &&
+                TryGetPortableVisualLayoutState(source, out layoutState);
+            fetchedLayoutState = hasPortableLayoutState ? layoutState : null;
+
+            hasSnapshot = BuildVisualStateSnapshot(
+                hasPortableVisualState,
+                fetchedVisualState,
+                hasPortableLayoutState,
+                fetchedLayoutState,
+                previousState.LayoutClip,
+                out snapshot);
+        }
+        else
+        {
+            hasSnapshot = TryReadVisualStateSnapshot(source, out var fallbackSnapshot, previousState.LayoutClip);
+            snapshot = fallbackSnapshot;
+            // Keep exact contract helper shape: TryReadVisualStateSnapshot(source, out var snapshot, previousState.LayoutClip)
+        }
+
+        if (hasSnapshot)
         {
             if (!hasPreviousState || !previousState.Equals(snapshot))
             {
                 changedSources.Add(source);
+                if (!hasPreviousState || !previousState.HasSameReferenceDependencies(snapshot))
+                {
+                    structureOrReferenceChanged = true;
+                }
+                previousStates[source] = snapshot;
             }
         }
         else if (previousStates.ContainsKey(source))
         {
             changedSources.Add(source);
+            structureOrReferenceChanged = true;
         }
 
-        if (TryGetPortableVisualChildrenSource(source, out var visualChildrenSource, out var count))
+        if ((caps & SourceCapabilities.VisualChildren) != 0 &&
+            TryGetPortableVisualChildrenSource(source, out var visualChildrenSource, out var count))
         {
             currentChildrenSources.Add(source);
             if (!previousChildren.TryGetValue(source, out var previousSnapshot) ||
                 !VisualChildrenSnapshotEquals(visualChildrenSource, count, previousSnapshot))
             {
                 changedSources.Add(source);
+                structureOrReferenceChanged = true;
             }
         }
 
-        if (source is IEnumerable collection)
+        if ((caps & SourceCapabilities.Enumerable) != 0 && source is IEnumerable collection)
         {
             var collectionState = new CaptureVisualStateAndChildrenDependencyState(
                 previousStates,
                 previousChildren,
                 currentChildrenSources,
                 changedSources,
-                visited);
+                visited,
+                structureOrReferenceChanged);
             VisitCollectionItems(collection, ref collectionState, default(CaptureVisualStateAndChildrenDependencyVisitor));
+            structureOrReferenceChanged = collectionState.StructureOrReferenceChanged;
         }
 
         var dependencyState = new CaptureVisualStateAndChildrenDependencyState(
@@ -480,8 +1422,33 @@ public sealed class WpfVisualInvalidationTracker : IDisposable
             previousChildren,
             currentChildrenSources,
             changedSources,
-            visited);
-        VisitPortableDependencies(source, ref dependencyState, default(CaptureVisualStateAndChildrenDependencyVisitor));
+            visited,
+            structureOrReferenceChanged);
+        if (usedDirectReader)
+        {
+            VisitPortableDependenciesWithDirect(
+                source,
+                caps,
+                in directData,
+                skipVisualFreeRenderData: true,
+                subscribedRenderDataSources: null,
+                ref dependencyState,
+                default(CaptureVisualStateAndChildrenDependencyVisitor));
+        }
+        else
+        {
+            VisitPortableDependenciesWithPreFetched(
+                source,
+                caps,
+                hasPortableVisualState,
+                fetchedVisualState,
+                hasPortableLayoutState,
+                fetchedLayoutState,
+                skipVisualFreeRenderData: true,
+                ref dependencyState,
+                default(CaptureVisualStateAndChildrenDependencyVisitor));
+        }
+        structureOrReferenceChanged = dependencyState.StructureOrReferenceChanged;
     }
 
     private static void CollectTrackedDependencies(
@@ -568,60 +1535,77 @@ public sealed class WpfVisualInvalidationTracker : IDisposable
     private static bool TryReadVisualStateSnapshot(
         object source, out VisualStateSnapshot snapshot, WpfLayoutClipKey previousLayoutClip = default)
     {
-        var builder = new VisualStateSnapshotBuilder();
         var hasPortableVisualState = TryGetPortableVisualState(source, out var visualState);
         var hasPortableLayoutState = TryGetPortableVisualLayoutState(source, out var layoutState);
+        return BuildVisualStateSnapshot(
+            hasPortableVisualState,
+            hasPortableVisualState ? visualState : null,
+            hasPortableLayoutState,
+            hasPortableLayoutState ? layoutState : null,
+            previousLayoutClip,
+            out snapshot);
+    }
 
-        if (hasPortableVisualState && visualState.HasVisibility)
+    private static bool BuildVisualStateSnapshot(
+        bool hasPortableVisualState,
+        PortableVisualState? visualState,
+        bool hasPortableLayoutState,
+        PortableVisualLayoutState? layoutState,
+        WpfLayoutClipKey previousLayoutClip,
+        out VisualStateSnapshot snapshot)
+    {
+        var builder = new VisualStateSnapshotBuilder();
+
+        if (hasPortableVisualState && visualState!.HasVisibility)
         {
             _ = WpfVisualVisibility.IsVisible(visualState);
             builder.SetVisibility(visualState.Visibility);
         }
 
-        if (hasPortableVisualState && visualState.HasOffset)
+        if (hasPortableVisualState && visualState!.HasOffset)
         {
             builder.SetOffset(visualState.Offset.X, visualState.Offset.Y);
         }
 
-        if (hasPortableVisualState && visualState.HasClip)
+        if (hasPortableVisualState && visualState!.HasClip)
         {
             builder.SetClip(visualState.Clip);
         }
 
-        if (hasPortableLayoutState && layoutState.HasClipToBounds)
+        if (hasPortableLayoutState && layoutState!.HasClipToBounds)
         {
             builder.SetClipToBounds(layoutState.ClipToBounds);
         }
 
-        if (hasPortableLayoutState && layoutState.HasLayoutClip)
+        if (hasPortableLayoutState && layoutState!.HasLayoutClip)
         {
             builder.SetLayoutClip(layoutState.LayoutClip, previousLayoutClip);
         }
 
-        if (hasPortableVisualState && visualState.HasTransform)
+        if (hasPortableVisualState && visualState!.HasTransform)
         {
             builder.SetTransform(visualState.Transform);
         }
 
-        if (hasPortableVisualState && visualState.HasScrollableAreaClip)
+        if (hasPortableVisualState && visualState!.HasScrollableAreaClip)
         {
             var scrollClip = visualState.ScrollableAreaClip;
             builder.SetScrollableAreaClip(scrollClip.X, scrollClip.Y, scrollClip.Width, scrollClip.Height);
         }
 
-        if (hasPortableVisualState && visualState.HasOpacity)
+        if (hasPortableVisualState && visualState!.HasOpacity)
         {
             builder.SetOpacity(visualState.Opacity);
         }
 
-        if (hasPortableVisualState && visualState.HasOpacityMask)
+        if (hasPortableVisualState && visualState!.HasOpacityMask)
         {
             builder.SetOpacityMask(visualState.OpacityMask);
         }
 
         if (hasPortableVisualState)
         {
-            if (visualState.HasEffect)
+            if (visualState!.HasEffect)
             {
                 builder.SetEffect(visualState.Effect);
             }
@@ -677,13 +1661,99 @@ public sealed class WpfVisualInvalidationTracker : IDisposable
             }
         }
 
-        if (hasPortableLayoutState && TryReadPortableRenderSize(layoutState, out var width, out var height))
+        if (hasPortableLayoutState && TryReadPortableRenderSize(layoutState!, out var width, out var height))
         {
             builder.SetRenderSize(width, height);
         }
 
         snapshot = builder.ToSnapshot();
         return builder.HasState;
+    }
+
+    private static bool BuildVisualStateSnapshotFromDirect(
+        in DirectWpfStateData data,
+        WpfLayoutClipKey previousLayoutClip,
+        bool reusePreviousLayoutClipKey,
+        double[]? previousGuidelinesX,
+        double[]? previousGuidelinesY,
+        out VisualStateSnapshot snapshot)
+    {
+        var builder = new VisualStateSnapshotBuilder();
+        if (data.HasVisualState)
+        {
+            builder.SetVisibility(data.Visibility);
+            builder.SetOffset(data.OffsetX, data.OffsetY);
+            if (data.Clip != null) builder.SetClip(data.Clip);
+            if (data.Transform != null) builder.SetTransform(data.Transform);
+            if (data.HasScrollableAreaClip)
+            {
+                builder.SetScrollableAreaClip(data.ScrollClipX, data.ScrollClipY, data.ScrollClipWidth, data.ScrollClipHeight);
+            }
+            builder.SetOpacity(data.Opacity);
+            if (data.OpacityMask != null) builder.SetOpacityMask(data.OpacityMask);
+            if (data.Effect != null) builder.SetEffect(data.Effect);
+            if (data.BitmapEffect != null) builder.SetBitmapEffect(data.BitmapEffect);
+            if (data.BitmapEffectInput != null) builder.SetBitmapEffectInput(data.BitmapEffectInput);
+            if (data.CacheMode != null) builder.SetCacheMode(data.CacheMode);
+            if (data.BitmapScalingMode != null) builder.SetBitmapScalingMode(data.BitmapScalingMode);
+            if (data.EdgeMode != null) builder.SetEdgeMode(data.EdgeMode);
+            if (data.ClearTypeHint != null) builder.SetClearTypeHint(data.ClearTypeHint);
+            if (data.TextRenderingMode != null) builder.SetTextRenderingMode(data.TextRenderingMode);
+            if (data.TextHintingMode != null) builder.SetTextHintingMode(data.TextHintingMode);
+            if (data.GuidelinesX != null && data.GuidelinesX.Count > 0)
+            {
+                builder.SetSnappingGuidelinesX(CopyOrReuseGuidelines(data.GuidelinesX, previousGuidelinesX));
+            }
+            if (data.GuidelinesY != null && data.GuidelinesY.Count > 0)
+            {
+                builder.SetSnappingGuidelinesY(CopyOrReuseGuidelines(data.GuidelinesY, previousGuidelinesY));
+            }
+        }
+
+        if (data.HasLayoutState)
+        {
+            builder.SetClipToBounds(data.ClipToBounds);
+            if (reusePreviousLayoutClipKey)
+            {
+                builder.SetCapturedLayoutClip(previousLayoutClip);
+            }
+            else if (data.LayoutClip != null)
+            {
+                builder.SetLayoutClip(data.LayoutClip, previousLayoutClip);
+            }
+            builder.SetRenderSize(data.RenderWidth, data.RenderHeight);
+        }
+
+        snapshot = builder.ToSnapshot();
+        return builder.HasState;
+    }
+
+    private static double[] CopyOrReuseGuidelines(IList<double> current, double[]? previous)
+    {
+        int count = current.Count;
+        if (previous != null && previous.Length == count)
+        {
+            bool same = true;
+            for (int i = 0; i < count; i++)
+            {
+                if (!previous[i].Equals(current[i]))
+                {
+                    same = false;
+                    break;
+                }
+            }
+            if (same)
+            {
+                return previous;
+            }
+        }
+
+        var copy = new double[count];
+        for (int i = 0; i < count; i++)
+        {
+            copy[i] = current[i];
+        }
+        return copy;
     }
 
     private static bool TryGetPortableVisualState(object source, out PortableVisualState state)
@@ -854,36 +1924,57 @@ public sealed class WpfVisualInvalidationTracker : IDisposable
         return false;
     }
 
-    private void SubscribeInvalidationEvents(object source)
+    private void SubscribeInvalidationEvents(object source, SourceCapabilities caps)
     {
-        if (source is PortableInvalidationSource invalidationSource)
+        SourceSubscriptionEntry? entry = null;
+
+        if ((caps & SourceCapabilities.InvalidationSource) != 0 && source is PortableInvalidationSource invalidationSource)
         {
             var handlerTarget = new SourceInvalidationHandler(this, source);
             EventHandler handler = handlerTarget.OnInvalidated;
             if (invalidationSource.TrySubscribeInvalidated(handler, out var subscription))
             {
-                _subscriptions.Add(InvalidationSubscription.ForDisposable(subscription));
+                (entry ??= new SourceSubscriptionEntry()).Add(InvalidationSubscription.ForDisposable(subscription));
+                _subscriptionCount++;
             }
         }
-        else if (source is IProGpuInvalidatingTextureSource textureSource)
+        else if ((caps & SourceCapabilities.TextureSource) != 0 && source is IProGpuInvalidatingTextureSource textureSource)
         {
             var handlerTarget = new SourceInvalidationHandler(this, source);
             EventHandler handler = handlerTarget.OnInvalidated;
             textureSource.TextureChanged += handler;
-            _subscriptions.Add(InvalidationSubscription.ForDisposable(
+            (entry ??= new SourceSubscriptionEntry()).Add(InvalidationSubscription.ForDisposable(
                 new ProGpuTextureInvalidationSubscription(
                     textureSource,
                     handler)));
+            _subscriptionCount++;
         }
 
-        if (source is INotifyPropertyChanged propertyChanged)
+        if ((caps & SourceCapabilities.NotifyPropertyChanged) != 0 && source is INotifyPropertyChanged propertyChanged)
         {
             var handlerTarget = new PropertyChangedInvalidationHandler(this, source);
             PropertyChangedEventHandler handler = handlerTarget.OnPropertyChanged;
             if (TrySubscribePropertyChanged(propertyChanged, handler))
             {
-                _subscriptions.Add(InvalidationSubscription.ForPropertyChanged(propertyChanged, handler));
+                (entry ??= new SourceSubscriptionEntry()).Add(InvalidationSubscription.ForPropertyChanged(propertyChanged, handler));
+                _subscriptionCount++;
             }
+        }
+
+        if ((caps & SourceCapabilities.NotifyCollectionChanged) != 0 && source is INotifyCollectionChanged collectionChanged)
+        {
+            var handlerTarget = new CollectionChangedInvalidationHandler(this, source);
+            NotifyCollectionChangedEventHandler handler = handlerTarget.OnCollectionChanged;
+            if (TrySubscribeCollectionChanged(collectionChanged, handler))
+            {
+                (entry ??= new SourceSubscriptionEntry()).Add(InvalidationSubscription.ForCollectionChanged(collectionChanged, handler));
+                _subscriptionCount++;
+            }
+        }
+
+        if (entry != null)
+        {
+            _subscriptionsBySource[source] = entry;
         }
     }
 
@@ -984,43 +2075,52 @@ public sealed class WpfVisualInvalidationTracker : IDisposable
         TVisitor visitor)
         where TVisitor : struct, IPortableDependencyVisitor<TState>
     {
-        if (source is global::ProGPU.Wpf.Interop.IPortablePenStateSource penSource
-            && penSource.TryGetPortablePenState(out var penState))
+        SourceCapabilities caps = GetSourceCapabilities(source);
+        if ((caps & SourceCapabilities.DependencyEdgesMask) == 0)
         {
-            VisitPortableDependency(ref state, visitor, penState.Brush);
+            return;
         }
 
-        if (source is PortableDrawingContentSource drawingContentSource
+        PortableVisualState? visualState = null;
+        bool hasVisualState = (caps & SourceCapabilities.VisualState) != 0 &&
+            source is PortableVisualStateSource visualStateSource &&
+            visualStateSource.TryGetPortableVisualState(out visualState);
+        PortableVisualLayoutState? layoutState = null;
+        bool hasLayoutState = (caps & SourceCapabilities.VisualLayoutState) != 0 &&
+            source is PortableVisualLayoutStateSource visualLayoutSource &&
+            visualLayoutSource.TryGetPortableVisualLayoutState(out layoutState);
+        VisitPortableDependenciesWithPreFetched(
+            source,
+            caps,
+            hasVisualState,
+            hasVisualState ? visualState : null,
+            hasLayoutState,
+            hasLayoutState ? layoutState : null,
+            skipVisualFreeRenderData: false,
+            ref state,
+            visitor);
+    }
+
+    private static void VisitPortableDependenciesWithDirect<TState, TVisitor>(
+        object source,
+        SourceCapabilities caps,
+        in DirectWpfStateData directData,
+        bool skipVisualFreeRenderData,
+        HashSet<object>? subscribedRenderDataSources,
+        ref TState state,
+        TVisitor visitor)
+        where TVisitor : struct, IPortableDependencyVisitor<TState>
+    {
+        if ((caps & SourceCapabilities.DrawingContent) != 0 &&
+            source is PortableDrawingContentSource drawingContentSource
             && drawingContentSource.TryGetPortableDrawingContent(out var drawingContent)
             && drawingContent != null)
         {
             VisitPortableDependency(ref state, visitor, drawingContent);
         }
 
-        if (source is PortableDrawingImageSource drawingImageSource
-            && drawingImageSource.TryGetPortableDrawingImage(out var drawingImageContent)
-            && drawingImageContent != null)
-        {
-            VisitPortableDependency(ref state, visitor, drawingImageContent);
-        }
-
-        if (source is PortableNativeImageSource nativeImageSource
-            && nativeImageSource.TryGetPortableNativeImage(out var nativeImage)
-            && nativeImage != null)
-        {
-            VisitPortableDependency(ref state, visitor, nativeImage);
-        }
-
-        if (source is PortableRenderDataSource renderDataSource
-            && renderDataSource.TryGetPortableRenderDataSnapshot(out var renderDataSnapshot))
-        {
-            for (var i = 0; i < renderDataSnapshot.DependentResources.Count; i++)
-            {
-                VisitPortableDependency(ref state, visitor, renderDataSnapshot.DependentResources[i]);
-            }
-        }
-
-        if (TryGetPortableVisualChildrenSource(source, out var visualChildrenSource, out var visualChildrenCount))
+        if ((caps & SourceCapabilities.VisualChildren) != 0 &&
+            TryGetPortableVisualChildrenSource(source, out var visualChildrenSource, out var visualChildrenCount))
         {
             for (var i = 0; i < visualChildrenCount; i++)
             {
@@ -1028,8 +2128,104 @@ public sealed class WpfVisualInvalidationTracker : IDisposable
             }
         }
 
-        if (source is PortableVisualStateSource visualStateSource
-            && visualStateSource.TryGetPortableVisualState(out var visualState))
+        if (directData.Transform != null) VisitPortableDependency(ref state, visitor, directData.Transform);
+        if (directData.Clip != null) VisitPortableDependency(ref state, visitor, directData.Clip);
+        if (directData.OpacityMask != null) VisitPortableDependency(ref state, visitor, directData.OpacityMask);
+        if (directData.Effect != null) VisitPortableDependency(ref state, visitor, directData.Effect);
+        if (directData.BitmapEffect != null) VisitPortableDependency(ref state, visitor, directData.BitmapEffect);
+        if (directData.BitmapEffectInput != null) VisitPortableDependency(ref state, visitor, directData.BitmapEffectInput);
+        if (directData.CacheMode != null) VisitPortableDependency(ref state, visitor, directData.CacheMode);
+        // For standard FrameworkElement, LayoutClip is either identical to VisualClip (already visited above)
+        // or an ephemeral unreferenced RectangleGeometry allocated by LayoutInformation.GetLayoutClip.
+        if (directData.LayoutClip != null &&
+            (caps & SourceCapabilities.DirectWpfStandardLayoutClip) == 0 &&
+            !ReferenceEquals(directData.LayoutClip, directData.Clip))
+        {
+            VisitPortableDependency(ref state, visitor, directData.LayoutClip);
+        }
+
+        if ((caps & SourceCapabilities.RenderData) != 0 &&
+            source is PortableRenderDataSource renderDataSource
+            && renderDataSource.TryGetPortableRenderDataSnapshot(out var renderDataSnapshot))
+        {
+            bool shouldVisit = skipVisualFreeRenderData
+                ? RenderDataHasVisualEdges(renderDataSnapshot)
+                : RenderDataHasSubscribableOrVisualDeps(renderDataSnapshot);
+            if (shouldVisit)
+            {
+                subscribedRenderDataSources?.Add(source);
+                for (var i = 0; i < renderDataSnapshot.DependentResources.Count; i++)
+                {
+                    VisitPortableDependency(ref state, visitor, renderDataSnapshot.DependentResources[i]);
+                }
+            }
+        }
+    }
+
+    private static void VisitPortableDependenciesWithPreFetched<TState, TVisitor>(
+        object source,
+        SourceCapabilities caps,
+        bool hasVisualState,
+        PortableVisualState? visualState,
+        bool hasLayoutState,
+        PortableVisualLayoutState? layoutState,
+        bool skipVisualFreeRenderData,
+        ref TState state,
+        TVisitor visitor)
+        where TVisitor : struct, IPortableDependencyVisitor<TState>
+    {
+        if ((caps & SourceCapabilities.PenState) != 0 &&
+            source is global::ProGPU.Wpf.Interop.IPortablePenStateSource penSource
+            && penSource.TryGetPortablePenState(out var penState))
+        {
+            VisitPortableDependency(ref state, visitor, penState.Brush);
+        }
+
+        if ((caps & SourceCapabilities.DrawingContent) != 0 &&
+            source is PortableDrawingContentSource drawingContentSource
+            && drawingContentSource.TryGetPortableDrawingContent(out var drawingContent)
+            && drawingContent != null)
+        {
+            VisitPortableDependency(ref state, visitor, drawingContent);
+        }
+
+        if ((caps & SourceCapabilities.DrawingImage) != 0 &&
+            source is PortableDrawingImageSource drawingImageSource
+            && drawingImageSource.TryGetPortableDrawingImage(out var drawingImageContent)
+            && drawingImageContent != null)
+        {
+            VisitPortableDependency(ref state, visitor, drawingImageContent);
+        }
+
+        if ((caps & SourceCapabilities.NativeImage) != 0 &&
+            source is PortableNativeImageSource nativeImageSource
+            && nativeImageSource.TryGetPortableNativeImage(out var nativeImage)
+            && nativeImage != null)
+        {
+            VisitPortableDependency(ref state, visitor, nativeImage);
+        }
+
+        if ((caps & SourceCapabilities.RenderData) != 0 &&
+            source is PortableRenderDataSource renderDataSource
+            && renderDataSource.TryGetPortableRenderDataSnapshot(out var renderDataSnapshot)
+            && (!skipVisualFreeRenderData || RenderDataHasVisualEdges(renderDataSnapshot)))
+        {
+            for (var i = 0; i < renderDataSnapshot.DependentResources.Count; i++)
+            {
+                VisitPortableDependency(ref state, visitor, renderDataSnapshot.DependentResources[i]);
+            }
+        }
+
+        if ((caps & SourceCapabilities.VisualChildren) != 0 &&
+            TryGetPortableVisualChildrenSource(source, out var visualChildrenSource, out var visualChildrenCount))
+        {
+            for (var i = 0; i < visualChildrenCount; i++)
+            {
+                VisitPortableDependency(ref state, visitor, TryGetPortableVisualChild(visualChildrenSource, i));
+            }
+        }
+
+        if (hasVisualState && visualState != null)
         {
             if (visualState.HasTransform)
             {
@@ -1067,14 +2263,13 @@ public sealed class WpfVisualInvalidationTracker : IDisposable
             }
         }
 
-        if (source is PortableVisualLayoutStateSource visualLayoutSource
-            && visualLayoutSource.TryGetPortableVisualLayoutState(out var layoutState)
-            && layoutState.HasLayoutClip)
+        if (hasLayoutState && layoutState != null && layoutState.HasLayoutClip)
         {
             VisitPortableDependency(ref state, visitor, layoutState.LayoutClip);
         }
 
-        if (source is PortableGeometryDrawingStateSource geometryDrawingSource
+        if ((caps & SourceCapabilities.GeometryDrawing) != 0 &&
+            source is PortableGeometryDrawingStateSource geometryDrawingSource
             && geometryDrawingSource.TryGetPortableGeometryDrawingState(out var geometryDrawingState))
         {
             if (geometryDrawingState.HasGeometry)
@@ -1093,14 +2288,16 @@ public sealed class WpfVisualInvalidationTracker : IDisposable
             }
         }
 
-        if (source is PortableImageDrawingStateSource imageDrawingSource
+        if ((caps & SourceCapabilities.ImageDrawing) != 0 &&
+            source is PortableImageDrawingStateSource imageDrawingSource
             && imageDrawingSource.TryGetPortableImageDrawingState(out var imageDrawingState)
             && imageDrawingState.HasImageSource)
         {
             VisitPortableDependency(ref state, visitor, imageDrawingState.ImageSource);
         }
 
-        if (source is PortableGlyphRunDrawingStateSource glyphRunDrawingSource
+        if ((caps & SourceCapabilities.GlyphRunDrawing) != 0 &&
+            source is PortableGlyphRunDrawingStateSource glyphRunDrawingSource
             && glyphRunDrawingSource.TryGetPortableGlyphRunDrawingState(out var glyphRunDrawingState))
         {
             if (glyphRunDrawingState.HasGlyphRun)
@@ -1114,7 +2311,8 @@ public sealed class WpfVisualInvalidationTracker : IDisposable
             }
         }
 
-        if (source is PortableDrawingGroupStateSource drawingGroupSource
+        if ((caps & SourceCapabilities.DrawingGroup) != 0 &&
+            source is PortableDrawingGroupStateSource drawingGroupSource
             && drawingGroupSource.TryGetPortableDrawingGroupState(out var drawingGroupState))
         {
             if (drawingGroupState.HasTransform)
@@ -1160,20 +2358,23 @@ public sealed class WpfVisualInvalidationTracker : IDisposable
             VisitPortableDrawingGroupChildren(ref state, visitor, source, drawingGroupState);
         }
 
-        if (source is PortableBitmapCacheBrushSource cacheBrushSource
+        if ((caps & SourceCapabilities.BitmapCacheBrush) != 0 &&
+            source is PortableBitmapCacheBrushSource cacheBrushSource
             && cacheBrushSource.TryGetPortableBitmapCacheBrush(out var cacheBrush))
         {
             VisitPortableDependency(ref state, visitor, cacheBrush.InternalTarget);
             VisitPortableDependency(ref state, visitor, cacheBrush.BitmapCache);
         }
 
-        if (source is PortableTileBrushSource tileBrushSource
+        if ((caps & SourceCapabilities.TileBrush) != 0 &&
+            source is PortableTileBrushSource tileBrushSource
             && tileBrushSource.TryGetPortableTileBrush(out var tileBrush))
         {
             VisitPortableDependency(ref state, visitor, tileBrush.Content);
         }
 
-        if (source is PortableShaderEffectSource shaderEffectSource
+        if ((caps & SourceCapabilities.ShaderEffect) != 0 &&
+            source is PortableShaderEffectSource shaderEffectSource
             && shaderEffectSource.TryGetPortableShaderEffect(out var shaderEffect))
         {
             VisitPortableDependency(ref state, visitor, shaderEffect.PixelShader?.Source);
@@ -1311,20 +2512,22 @@ public sealed class WpfVisualInvalidationTracker : IDisposable
         }
     }
 
-    private readonly struct CaptureVisualStateAndChildrenDependencyState
+    private struct CaptureVisualStateAndChildrenDependencyState
     {
         public CaptureVisualStateAndChildrenDependencyState(
             Dictionary<object, VisualStateSnapshot> snapshots,
             Dictionary<object, object?[]> previousChildren,
             HashSet<object> currentChildrenSources,
             List<object> changedSources,
-            HashSet<object> visited)
+            HashSet<object> visited,
+            bool structureOrReferenceChanged)
         {
             Snapshots = snapshots;
             PreviousChildren = previousChildren;
             CurrentChildrenSources = currentChildrenSources;
             ChangedSources = changedSources;
             Visited = visited;
+            StructureOrReferenceChanged = structureOrReferenceChanged;
         }
 
         public Dictionary<object, VisualStateSnapshot> Snapshots { get; }
@@ -1336,6 +2539,8 @@ public sealed class WpfVisualInvalidationTracker : IDisposable
         public List<object> ChangedSources { get; }
 
         public HashSet<object> Visited { get; }
+
+        public bool StructureOrReferenceChanged;
     }
 
     private readonly struct CaptureVisualStateAndChildrenDependencyVisitor :
@@ -1350,7 +2555,8 @@ public sealed class WpfVisualInvalidationTracker : IDisposable
                 state.PreviousChildren,
                 state.CurrentChildrenSources,
                 state.ChangedSources,
-                state.Visited);
+                state.Visited,
+                ref state.StructureOrReferenceChanged);
         }
     }
 
@@ -1535,13 +2741,13 @@ public sealed class WpfVisualInvalidationTracker : IDisposable
 
         private bool HasClipProperty { get; }
 
-        private object? ClipReference { get; }
+        public object? ClipReference { get; }
 
         private bool HasClipToBounds { get; }
 
-        private bool ClipToBounds { get; }
+        public bool ClipToBounds { get; }
 
-        private bool HasLayoutClipProperty { get; }
+        public bool HasLayoutClipProperty { get; }
 
         public WpfLayoutClipKey LayoutClip { get; }
 
@@ -1609,17 +2815,37 @@ public sealed class WpfVisualInvalidationTracker : IDisposable
 
         private bool HasSnappingGuidelinesX { get; }
 
-        private double[] SnappingGuidelinesX { get; }
+        public double[] SnappingGuidelinesX { get; }
 
         private bool HasSnappingGuidelinesY { get; }
 
-        private double[] SnappingGuidelinesY { get; }
+        public double[] SnappingGuidelinesY { get; }
 
         private bool HasRenderSize { get; }
 
-        private double RenderWidth { get; }
+        public double RenderWidth { get; }
 
-        private double RenderHeight { get; }
+        public double RenderHeight { get; }
+
+        public bool HasSameReferenceDependencies(VisualStateSnapshot other)
+        {
+            return HasClipProperty == other.HasClipProperty &&
+                ReferenceEquals(ClipReference, other.ClipReference) &&
+                HasLayoutClipProperty == other.HasLayoutClipProperty &&
+                LayoutClip.Equals(other.LayoutClip) &&
+                HasTransformProperty == other.HasTransformProperty &&
+                ReferenceEquals(TransformReference, other.TransformReference) &&
+                HasOpacityMaskProperty == other.HasOpacityMaskProperty &&
+                ReferenceEquals(OpacityMaskReference, other.OpacityMaskReference) &&
+                HasEffectProperty == other.HasEffectProperty &&
+                ReferenceEquals(EffectReference, other.EffectReference) &&
+                HasBitmapEffectProperty == other.HasBitmapEffectProperty &&
+                ReferenceEquals(BitmapEffectReference, other.BitmapEffectReference) &&
+                HasBitmapEffectInputProperty == other.HasBitmapEffectInputProperty &&
+                ReferenceEquals(BitmapEffectInputReference, other.BitmapEffectInputReference) &&
+                HasCacheModeProperty == other.HasCacheModeProperty &&
+                ReferenceEquals(CacheModeReference, other.CacheModeReference);
+        }
 
         public bool Equals(VisualStateSnapshot other)
         {
@@ -1855,6 +3081,13 @@ public sealed class WpfVisualInvalidationTracker : IDisposable
             _layoutClip = WpfLayoutClipKey.Capture(clip, previous);
         }
 
+        public void SetCapturedLayoutClip(WpfLayoutClipKey captured)
+        {
+            HasState = true;
+            _hasLayoutClipProperty = true;
+            _layoutClip = captured;
+        }
+
         public void SetTransform(object? transform)
         {
             HasState = true;
@@ -2027,12 +3260,88 @@ public sealed class WpfVisualInvalidationTracker : IDisposable
 
     private void ClearSubscriptions()
     {
-        for (var i = _subscriptions.Count - 1; i >= 0; i--)
+        foreach (SourceSubscriptionEntry entry in _subscriptionsBySource.Values)
         {
-            _subscriptions[i].Dispose();
+            entry.DisposeAll();
         }
 
-        _subscriptions.Clear();
+        _subscriptionsBySource.Clear();
+        _subscriptionCount = 0;
+    }
+
+    private void RemoveStaleSubscriptions(HashSet<object> visited)
+    {
+        if (_subscriptionsBySource.Count == 0)
+        {
+            return;
+        }
+
+        object[]? staleSources = null;
+        var staleSourceCount = 0;
+        try
+        {
+            foreach (var entry in _subscriptionsBySource)
+            {
+                if (!visited.Contains(entry.Key))
+                {
+                    WpfPooledRemovalBuffer.Add(
+                        ref staleSources,
+                        ref staleSourceCount,
+                        _subscriptionsBySource.Count,
+                        entry.Key);
+                }
+            }
+
+            for (var i = 0; i < staleSourceCount; i++)
+            {
+                object key = staleSources![i];
+                if (_subscriptionsBySource.Remove(key, out SourceSubscriptionEntry? entry))
+                {
+                    _subscriptionCount = Math.Max(0, _subscriptionCount - entry.Count);
+                    entry.DisposeAll();
+                }
+            }
+        }
+        finally
+        {
+            WpfPooledRemovalBuffer.Return(staleSources, staleSourceCount);
+        }
+    }
+
+    private static void RemoveStaleVisualStateSnapshots(
+        Dictionary<object, VisualStateSnapshot> snapshots,
+        HashSet<object> visited)
+    {
+        if (snapshots.Count == 0)
+        {
+            return;
+        }
+
+        object[]? staleSources = null;
+        var staleSourceCount = 0;
+        try
+        {
+            foreach (var entry in snapshots)
+            {
+                if (!visited.Contains(entry.Key))
+                {
+                    WpfPooledRemovalBuffer.Add(
+                        ref staleSources,
+                        ref staleSourceCount,
+                        snapshots.Count,
+                        entry.Key);
+                }
+            }
+
+            for (var i = 0; i < staleSourceCount; i++)
+            {
+                snapshots.Remove(staleSources![i]);
+            }
+        }
+        finally
+        {
+            WpfPooledRemovalBuffer.Return(staleSources, staleSourceCount);
+        }
     }
 
     private readonly struct InvalidationSubscription

@@ -38,6 +38,44 @@ public sealed class WpfObjectRenderDataDrawingContext :
     private int _appliedCount;
     private int _unsupportedCount;
     private bool _isClosed;
+    private object? _lastBrushKey;
+    private MediaBrush? _lastAdaptedBrush;
+    private object? _lastPenKey;
+    private MediaPen? _lastAdaptedPen;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private MediaBrush? AdaptBrushCached(object? brush)
+    {
+        if (brush == null)
+        {
+            return null;
+        }
+        if (ReferenceEquals(brush, _lastBrushKey))
+        {
+            return _lastAdaptedBrush;
+        }
+        MediaBrush? adapted = WpfResourceResolver.AdaptBrush(brush);
+        _lastBrushKey = brush;
+        _lastAdaptedBrush = adapted;
+        return adapted;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private MediaPen? AdaptPenCached(object? pen)
+    {
+        if (pen == null)
+        {
+            return null;
+        }
+        if (ReferenceEquals(pen, _lastPenKey))
+        {
+            return _lastAdaptedPen;
+        }
+        MediaPen? adapted = WpfResourceResolver.AdaptPen(pen);
+        _lastPenKey = pen;
+        _lastAdaptedPen = adapted;
+        return adapted;
+    }
 
     public WpfObjectRenderDataDrawingContext(
         IWpfCompositionCommandSink sink,
@@ -96,7 +134,7 @@ public sealed class WpfObjectRenderDataDrawingContext :
             else CountUnsupported();
             return;
         }
-        MediaPen? mediaPen = WpfResourceResolver.AdaptPen(pen);
+        MediaPen? mediaPen = AdaptPenCached(pen);
         if (mediaPen == null)
         {
             CountUnsupportedIfPresent(pen);
@@ -161,8 +199,8 @@ public sealed class WpfObjectRenderDataDrawingContext :
             CountDrawingReplayStatus(cachedStatus);
             return;
         }
-        MediaBrush? mediaBrush = WpfResourceResolver.AdaptBrush(brush);
-        MediaPen? mediaPen = WpfResourceResolver.AdaptPen(pen);
+        MediaBrush? mediaBrush = AdaptBrushCached(brush);
+        MediaPen? mediaPen = AdaptPenCached(pen);
         if (TryReplayTileBrushRectangle(brush, pen, rectangle, mediaPen))
         {
             return;
@@ -335,8 +373,8 @@ public sealed class WpfObjectRenderDataDrawingContext :
             CountDrawingReplayStatus(cachedStatus);
             return;
         }
-        MediaBrush? mediaBrush = WpfResourceResolver.AdaptBrush(brush);
-        MediaPen? mediaPen = WpfResourceResolver.AdaptPen(pen);
+        MediaBrush? mediaBrush = AdaptBrushCached(brush);
+        MediaPen? mediaPen = AdaptPenCached(pen);
         if (brush is global::ProGPU.Wpf.Interop.IPortableBitmapCacheBrushSource cacheSource)
         {
             if (!TryReadRect(rectangle, out var bounds) || !TryReadDouble(radiusX, out var rx) || !TryReadDouble(radiusY, out var ry))
@@ -444,8 +482,8 @@ public sealed class WpfObjectRenderDataDrawingContext :
             CountDrawingReplayStatus(cachedStatus);
             return;
         }
-        MediaBrush? mediaBrush = WpfResourceResolver.AdaptBrush(brush);
-        MediaPen? mediaPen = WpfResourceResolver.AdaptPen(pen);
+        MediaBrush? mediaBrush = AdaptBrushCached(brush);
+        MediaPen? mediaPen = AdaptPenCached(pen);
         if (brush != null
             && WpfDrawingReplay.IsSourceBrush(brush)
             && TryReadPoint(center, out var tileCenter)
@@ -566,8 +604,8 @@ public sealed class WpfObjectRenderDataDrawingContext :
             CountDrawingReplayStatus(cachedLineStatus);
             return;
         }
-        MediaBrush? mediaBrush = WpfResourceResolver.AdaptBrush(brush);
-        MediaPen? mediaPen = WpfResourceResolver.AdaptPen(pen);
+        MediaBrush? mediaBrush = AdaptBrushCached(brush);
+        MediaPen? mediaPen = AdaptPenCached(pen);
         if (brush != null
             && WpfDrawingReplay.IsSourceBrush(brush)
             && WpfDrawingReplay.TryReplaySourceBrushFill(
@@ -1217,7 +1255,7 @@ public sealed class WpfObjectRenderDataDrawingContext :
             else CountUnsupported();
             return;
         }
-        MediaBrush? mediaBrush = WpfResourceResolver.AdaptBrush(foregroundBrush);
+        MediaBrush? mediaBrush = AdaptBrushCached(foregroundBrush);
         if (mediaBrush == null || glyphRun == null)
         {
             CountUnsupportedIfPresent(foregroundBrush, glyphRun);

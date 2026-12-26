@@ -3304,6 +3304,7 @@ public unsafe sealed class ProGpuWpfWindowHost : IDisposable
                 dpiScaleX,
                 dpiScaleY);
 
+            bool replayedDirtyBranchesOnly = false;
             using (IDisposable? renderDataSinkProviderRegistration = RegisterRenderDataSinkProvider(drawingFrame, activeWpfImageSourceAdapter))
             {
                 if (!CanContinueRenderFrame(frameTarget, frameWindow)) return;
@@ -3330,6 +3331,7 @@ public unsafe sealed class ProGpuWpfWindowHost : IDisposable
                         {
                             LastVisualReplayResult = branchReplayResult;
                             RetainedWpfBranchReplayCount++;
+                            replayedDirtyBranchesOnly = true;
                         }
                         else
                         {
@@ -3406,6 +3408,11 @@ public unsafe sealed class ProGpuWpfWindowHost : IDisposable
             }
 
             if (!CanContinueRenderFrame(frameTarget, frameWindow)) return;
+            bool allowRetainedDamage = Draw == null && WpfDraw == null && Render == null && _portablePopupBridges.Count == 0;
+            ReadOnlySpan<global::ProGPU.Scene.Rect> retainedDamageRects =
+                allowRetainedDamage && replayedDirtyBranchesOnly
+                    ? _target.LastDirtyBranchDamageRects
+                    : ReadOnlySpan<global::ProGPU.Scene.Rect>.Empty;
             if (Present(
                     logicalWidth,
                     logicalHeight,
@@ -3415,7 +3422,9 @@ public unsafe sealed class ProGpuWpfWindowHost : IDisposable
                     viewportY,
                     viewportWidth,
                     viewportHeight,
-                    dpiScale))
+                    dpiScale,
+                    allowRetainedDamage,
+                    retainedDamageRects))
             {
                 RecordPresentedFrame(CaptureFrameState(
                     _target,
@@ -3470,7 +3479,9 @@ public unsafe sealed class ProGpuWpfWindowHost : IDisposable
         uint viewportY,
         uint viewportWidth,
         uint viewportHeight,
-        double dpiScale)
+        double dpiScale,
+        bool useRetainedTarget = false,
+        ReadOnlySpan<global::ProGPU.Scene.Rect> damageRects = default)
     {
         if (_target == null)
         {
@@ -3515,18 +3526,35 @@ public unsafe sealed class ProGpuWpfWindowHost : IDisposable
                 RequestPresentationRetryAndWakeNativeLoop();
                 return false;
             }
-            _target.Render(
-                logicalWidth,
-                logicalHeight,
-                pixelWidth,
-                pixelHeight,
-                new ProGpuRenderTargetViewport(
-                    viewportX,
-                    viewportY,
-                    ResolveGeometryViewportDimension(viewportWidth, pixelWidth),
-                    ResolveGeometryViewportDimension(viewportHeight, pixelHeight)),
-                (float)dpiScale,
-                targetView);
+            var viewport = new ProGpuRenderTargetViewport(
+                viewportX,
+                viewportY,
+                ResolveGeometryViewportDimension(viewportWidth, pixelWidth),
+                ResolveGeometryViewportDimension(viewportHeight, pixelHeight));
+            if (useRetainedTarget)
+            {
+                _target.RenderRetained(
+                    logicalWidth,
+                    logicalHeight,
+                    pixelWidth,
+                    pixelHeight,
+                    viewport,
+                    (float)dpiScale,
+                    targetView,
+                    damageRects,
+                    forceFullRedraw: damageRects.IsEmpty);
+            }
+            else
+            {
+                _target.Render(
+                    logicalWidth,
+                    logicalHeight,
+                    pixelWidth,
+                    pixelHeight,
+                    viewport,
+                    (float)dpiScale,
+                    targetView);
+            }
             _target.Context.Wgpu.SurfacePresent(_target.Context.Surface);
             return true;
         }
