@@ -38,33 +38,39 @@
   </PropertyGroup>
 
   <ItemGroup Condition="'$(ProGpuWpfUsePortableFrameworkReferences)' == 'true' And '$(ManagePackageVersionsCentrally)' != 'true'">
-    <PackageReference Include="Silk.NET.Input" Version="$(ProGpuWpfSilkNetVersion)" Condition="'$(_LibreWpfIsFerroUiBackend)' != 'true'" />
-    <PackageReference Include="Silk.NET.Windowing" Version="$(ProGpuWpfSilkNetVersion)" Condition="'$(_LibreWpfIsFerroUiBackend)' != 'true'" />
-    <PackageReference Include="Silk.NET.WebGPU" Version="$(ProGpuWpfSilkNetVersion)" Condition="'$(_LibreWpfIsFerroUiBackend)' != 'true'" />
-    <PackageReference Include="Silk.NET.WebGPU.Native.WGPU" Version="$(ProGpuWpfSilkNetVersion)" Condition="'$(_LibreWpfIsFerroUiBackend)' != 'true'" />
     <PackageReference Include="System.Configuration.ConfigurationManager" Version="$(ProGpuWpfSystemConfigurationConfigurationManagerVersion)" GeneratePathProperty="true" />
     <PackageReference Include="System.Formats.Nrbf" Version="$(ProGpuWpfSystemFormatsNrbfVersion)" GeneratePathProperty="true" />
     <PackageReference Include="System.IO.Packaging" Version="$(ProGpuWpfSystemIOPackagingVersion)" GeneratePathProperty="true" />
     <PackageReference Include="System.Security.Cryptography.Xml" Version="$(ProGpuWpfSystemSecurityCryptographyXmlVersion)" GeneratePathProperty="true" />
     <PackageReference Include="System.Security.Permissions" Version="$(ProGpuWpfSystemSecurityPermissionsVersion)" GeneratePathProperty="true" />
     <PackageReference Include="System.Windows.Extensions" Version="$(ProGpuWpfSystemWindowsExtensionsVersion)" GeneratePathProperty="true" />
-    <PackageReference Include="OpenFontSharp" Version="$(ProGpuWpfOpenFontSharpVersion)" Condition="'$(_LibreWpfIsFerroUiBackend)' != 'true'" />
-    <PackageReference Include="StbImageSharp" Version="$(ProGpuWpfStbImageSharpVersion)" Condition="'$(_LibreWpfIsFerroUiBackend)' != 'true'" />
+  </ItemGroup>
+
+  <ItemGroup Condition="'$(ProGpuWpfUsePortableFrameworkReferences)' == 'true' And '$(ManagePackageVersionsCentrally)' != 'true' And '$(_LibreWpfIsFerroUiBackend)' != 'true'">
+    <PackageReference Include="Silk.NET.Input" Version="$(ProGpuWpfSilkNetVersion)" />
+    <PackageReference Include="Silk.NET.Windowing" Version="$(ProGpuWpfSilkNetVersion)" />
+    <PackageReference Include="Silk.NET.WebGPU" Version="$(ProGpuWpfSilkNetVersion)" />
+    <PackageReference Include="Silk.NET.WebGPU.Native.WGPU" Version="$(ProGpuWpfSilkNetVersion)" />
+    <PackageReference Include="OpenFontSharp" Version="$(ProGpuWpfOpenFontSharpVersion)" />
+    <PackageReference Include="StbImageSharp" Version="$(ProGpuWpfStbImageSharpVersion)" />
   </ItemGroup>
 
   <ItemGroup Condition="'$(ProGpuWpfUsePortableFrameworkReferences)' == 'true' And '$(ManagePackageVersionsCentrally)' == 'true'">
-    <PackageReference Include="Silk.NET.Input" VersionOverride="$(ProGpuWpfSilkNetVersion)" Condition="'$(_LibreWpfIsFerroUiBackend)' != 'true'" />
-    <PackageReference Include="Silk.NET.Windowing" VersionOverride="$(ProGpuWpfSilkNetVersion)" Condition="'$(_LibreWpfIsFerroUiBackend)' != 'true'" />
-    <PackageReference Include="Silk.NET.WebGPU" VersionOverride="$(ProGpuWpfSilkNetVersion)" Condition="'$(_LibreWpfIsFerroUiBackend)' != 'true'" />
-    <PackageReference Include="Silk.NET.WebGPU.Native.WGPU" VersionOverride="$(ProGpuWpfSilkNetVersion)" Condition="'$(_LibreWpfIsFerroUiBackend)' != 'true'" />
     <PackageReference Include="System.Configuration.ConfigurationManager" VersionOverride="$(ProGpuWpfSystemConfigurationConfigurationManagerVersion)" GeneratePathProperty="true" />
     <PackageReference Include="System.Formats.Nrbf" VersionOverride="$(ProGpuWpfSystemFormatsNrbfVersion)" GeneratePathProperty="true" />
     <PackageReference Include="System.IO.Packaging" VersionOverride="$(ProGpuWpfSystemIOPackagingVersion)" GeneratePathProperty="true" />
     <PackageReference Include="System.Security.Cryptography.Xml" VersionOverride="$(ProGpuWpfSystemSecurityCryptographyXmlVersion)" GeneratePathProperty="true" />
     <PackageReference Include="System.Security.Permissions" VersionOverride="$(ProGpuWpfSystemSecurityPermissionsVersion)" GeneratePathProperty="true" />
     <PackageReference Include="System.Windows.Extensions" VersionOverride="$(ProGpuWpfSystemWindowsExtensionsVersion)" GeneratePathProperty="true" />
-    <PackageReference Include="OpenFontSharp" VersionOverride="$(ProGpuWpfOpenFontSharpVersion)" Condition="'$(_LibreWpfIsFerroUiBackend)' != 'true'" />
-    <PackageReference Include="StbImageSharp" VersionOverride="$(ProGpuWpfStbImageSharpVersion)" Condition="'$(_LibreWpfIsFerroUiBackend)' != 'true'" />
+  </ItemGroup>
+
+  <ItemGroup Condition="'$(ProGpuWpfUsePortableFrameworkReferences)' == 'true' And '$(ManagePackageVersionsCentrally)' == 'true' And '$(_LibreWpfIsFerroUiBackend)' != 'true'">
+    <PackageReference Include="Silk.NET.Input" VersionOverride="$(ProGpuWpfSilkNetVersion)" />
+    <PackageReference Include="Silk.NET.Windowing" VersionOverride="$(ProGpuWpfSilkNetVersion)" />
+    <PackageReference Include="Silk.NET.WebGPU" VersionOverride="$(ProGpuWpfSilkNetVersion)" />
+    <PackageReference Include="Silk.NET.WebGPU.Native.WGPU" VersionOverride="$(ProGpuWpfSilkNetVersion)" />
+    <PackageReference Include="OpenFontSharp" VersionOverride="$(ProGpuWpfOpenFontSharpVersion)" />
+    <PackageReference Include="StbImageSharp" VersionOverride="$(ProGpuWpfStbImageSharpVersion)" />
   </ItemGroup>
 
   <PropertyGroup Condition="'$(ProGpuWpfUsePortableFrameworkReferences)' == 'true' And '$(ProGpuWpfEnablePortableBootstrap)' == 'true' And ('$(OutputType)' == 'Exe' Or '$(OutputType)' == 'WinExe') And '$(UsingMicrosoftNETSdkWeb)' != 'true'">
@@ -249,18 +255,6 @@
 
   <ItemGroup Condition="'$(ProGpuWpfUsePortableFrameworkReferences)' == 'true' And '$(ProGpuWpfReferenceMode)' == 'Package' And '$(ManagePackageVersionsCentrally)' != 'true'">
     <PackageReference Include="$(ProGpuWpfManagedPackageId)" Version="$(ProGpuWpfManagedPackageVersion)" GeneratePathProperty="true" />
-    <PackageReference Include="LibreWPF.ProGPU" Version="$(ProGpuWpfPackageVersion)" Condition="'$(_LibreWpfIsFerroUiBackend)' != 'true'" />
-    <PackageReference Include="LibreWPF.Interop" Version="$(ProGpuPackageVersion)" Condition="'$(_LibreWpfIsFerroUiBackend)' != 'true' Or '$(LibreWpfFerroUiProjectPath)' == ''" />
-    <PackageReference Include="LibreWPF.Hosting" Version="$(LibreWpfFerroUiPackageVersion)" Condition="'$(_LibreWpfIsFerroUiBackend)' == 'true' And '$(LibreWpfFerroUiProjectPath)' == ''" />
-    <PackageReference Include="LibreWPF.FerroUI" Version="$(LibreWpfFerroUiPackageVersion)" Condition="'$(_LibreWpfIsFerroUiBackend)' == 'true' And '$(LibreWpfFerroUiProjectPath)' == ''" />
-    <PackageReference Include="ProGPU.Backend" Version="$(ProGpuPackageVersion)" Condition="'$(_LibreWpfIsFerroUiBackend)' != 'true'" />
-    <PackageReference Include="ProGPU.Backend.Native" Version="$(ProGpuPackageVersion)" Condition="'$(_LibreWpfIsFerroUiBackend)' != 'true'" />
-    <PackageReference Include="ProGPU.DirectX" Version="$(ProGpuPackageVersion)" Condition="'$(_LibreWpfIsFerroUiBackend)' != 'true'" />
-    <PackageReference Include="ProGPU.Scene" Version="$(ProGpuPackageVersion)" Condition="'$(_LibreWpfIsFerroUiBackend)' != 'true'" />
-    <PackageReference Include="ProGPU.Vector" Version="$(ProGpuPackageVersion)" Condition="'$(_LibreWpfIsFerroUiBackend)' != 'true'" />
-    <PackageReference Include="ProGPU.Text" Version="$(ProGpuPackageVersion)" Condition="'$(_LibreWpfIsFerroUiBackend)' != 'true'" />
-    <PackageReference Include="ProGPU.Compute" Version="$(ProGpuPackageVersion)" Condition="'$(_LibreWpfIsFerroUiBackend)' != 'true'" />
-    <PackageReference Include="ProGPU.Transpiler" Version="$(ProGpuPackageVersion)" Condition="'$(_LibreWpfIsFerroUiBackend)' != 'true'" />
     <PackageReference Include="$(ProGpuWpfLibreWinFormsRuntimePackageId)" Version="$(ProGpuWpfLibreWinFormsPackageVersion)" GeneratePathProperty="$(ProGpuWpfUseCanonicalLibreWinForms)" Condition="'$(ProGpuWpfUsePortableWinFormsCompat)' == 'true' And '$(ProGpuWpfUseLibreWinForms)' == 'true'" />
     <PackageReference Include="LibreWinForms.ProGPU" Version="$(ProGpuWpfLibreWinFormsBackendPackageVersion)" GeneratePathProperty="true" Condition="'$(ProGpuWpfUsePortableWinFormsCompat)' == 'true' And '$(ProGpuWpfUseLibreWinForms)' == 'true' And '$(ProGpuWpfUseCanonicalLibreWinForms)' == 'true'" />
     <PackageReference Include="LibreWinForms.WindowsFormsIntegration" Version="$(ProGpuWpfLibreWinFormsPackageVersion)" GeneratePathProperty="$(ProGpuWpfUseCanonicalLibreWinForms)" Condition="'$(ProGpuWpfUsePortableWinFormsCompat)' == 'true' And '$(ProGpuWpfUseLibreWinForms)' == 'true'" />
@@ -268,25 +262,51 @@
     <PackageReference Include="LibreWPF.WinFormsCompat.WindowsFormsIntegration" Version="$(ProGpuWpfManagedPackageVersion)" Condition="'$(ProGpuWpfUsePortableWinFormsCompat)' == 'true' And '$(ProGpuWpfUseLibreWinForms)' != 'true'" />
   </ItemGroup>
 
+  <ItemGroup Condition="'$(ProGpuWpfUsePortableFrameworkReferences)' == 'true' And '$(ProGpuWpfReferenceMode)' == 'Package' And '$(ManagePackageVersionsCentrally)' != 'true' And '$(_LibreWpfIsFerroUiBackend)' != 'true'">
+    <PackageReference Include="LibreWPF.ProGPU" Version="$(ProGpuWpfPackageVersion)" />
+    <PackageReference Include="LibreWPF.Interop" Version="$(ProGpuPackageVersion)" />
+    <PackageReference Include="ProGPU.Backend" Version="$(ProGpuPackageVersion)" />
+    <PackageReference Include="ProGPU.Backend.Native" Version="$(ProGpuPackageVersion)" />
+    <PackageReference Include="ProGPU.DirectX" Version="$(ProGpuPackageVersion)" />
+    <PackageReference Include="ProGPU.Scene" Version="$(ProGpuPackageVersion)" />
+    <PackageReference Include="ProGPU.Vector" Version="$(ProGpuPackageVersion)" />
+    <PackageReference Include="ProGPU.Text" Version="$(ProGpuPackageVersion)" />
+    <PackageReference Include="ProGPU.Compute" Version="$(ProGpuPackageVersion)" />
+    <PackageReference Include="ProGPU.Transpiler" Version="$(ProGpuPackageVersion)" />
+  </ItemGroup>
+
+  <ItemGroup Condition="'$(ProGpuWpfUsePortableFrameworkReferences)' == 'true' And '$(ProGpuWpfReferenceMode)' == 'Package' And '$(ManagePackageVersionsCentrally)' != 'true' And '$(_LibreWpfIsFerroUiBackend)' == 'true' And '$(LibreWpfFerroUiProjectPath)' == ''">
+    <PackageReference Include="LibreWPF.Interop" Version="$(ProGpuPackageVersion)" />
+    <PackageReference Include="LibreWPF.Hosting" Version="$(LibreWpfFerroUiPackageVersion)" />
+    <PackageReference Include="LibreWPF.FerroUI" Version="$(LibreWpfFerroUiPackageVersion)" />
+  </ItemGroup>
+
   <ItemGroup Condition="'$(ProGpuWpfUsePortableFrameworkReferences)' == 'true' And '$(ProGpuWpfReferenceMode)' == 'Package' And '$(ManagePackageVersionsCentrally)' == 'true'">
     <PackageReference Include="$(ProGpuWpfManagedPackageId)" VersionOverride="$(ProGpuWpfManagedPackageVersion)" GeneratePathProperty="true" />
-    <PackageReference Include="LibreWPF.ProGPU" VersionOverride="$(ProGpuWpfPackageVersion)" Condition="'$(_LibreWpfIsFerroUiBackend)' != 'true'" />
-    <PackageReference Include="LibreWPF.Interop" VersionOverride="$(ProGpuPackageVersion)" Condition="'$(_LibreWpfIsFerroUiBackend)' != 'true' Or '$(LibreWpfFerroUiProjectPath)' == ''" />
-    <PackageReference Include="LibreWPF.Hosting" VersionOverride="$(LibreWpfFerroUiPackageVersion)" Condition="'$(_LibreWpfIsFerroUiBackend)' == 'true' And '$(LibreWpfFerroUiProjectPath)' == ''" />
-    <PackageReference Include="LibreWPF.FerroUI" VersionOverride="$(LibreWpfFerroUiPackageVersion)" Condition="'$(_LibreWpfIsFerroUiBackend)' == 'true' And '$(LibreWpfFerroUiProjectPath)' == ''" />
-    <PackageReference Include="ProGPU.Backend" VersionOverride="$(ProGpuPackageVersion)" Condition="'$(_LibreWpfIsFerroUiBackend)' != 'true'" />
-    <PackageReference Include="ProGPU.Backend.Native" VersionOverride="$(ProGpuPackageVersion)" Condition="'$(_LibreWpfIsFerroUiBackend)' != 'true'" />
-    <PackageReference Include="ProGPU.DirectX" VersionOverride="$(ProGpuPackageVersion)" Condition="'$(_LibreWpfIsFerroUiBackend)' != 'true'" />
-    <PackageReference Include="ProGPU.Scene" VersionOverride="$(ProGpuPackageVersion)" Condition="'$(_LibreWpfIsFerroUiBackend)' != 'true'" />
-    <PackageReference Include="ProGPU.Vector" VersionOverride="$(ProGpuPackageVersion)" Condition="'$(_LibreWpfIsFerroUiBackend)' != 'true'" />
-    <PackageReference Include="ProGPU.Text" VersionOverride="$(ProGpuPackageVersion)" Condition="'$(_LibreWpfIsFerroUiBackend)' != 'true'" />
-    <PackageReference Include="ProGPU.Compute" VersionOverride="$(ProGpuPackageVersion)" Condition="'$(_LibreWpfIsFerroUiBackend)' != 'true'" />
-    <PackageReference Include="ProGPU.Transpiler" VersionOverride="$(ProGpuPackageVersion)" Condition="'$(_LibreWpfIsFerroUiBackend)' != 'true'" />
     <PackageReference Include="$(ProGpuWpfLibreWinFormsRuntimePackageId)" VersionOverride="$(ProGpuWpfLibreWinFormsPackageVersion)" GeneratePathProperty="$(ProGpuWpfUseCanonicalLibreWinForms)" Condition="'$(ProGpuWpfUsePortableWinFormsCompat)' == 'true' And '$(ProGpuWpfUseLibreWinForms)' == 'true'" />
     <PackageReference Include="LibreWinForms.ProGPU" VersionOverride="$(ProGpuWpfLibreWinFormsBackendPackageVersion)" GeneratePathProperty="true" Condition="'$(ProGpuWpfUsePortableWinFormsCompat)' == 'true' And '$(ProGpuWpfUseLibreWinForms)' == 'true' And '$(ProGpuWpfUseCanonicalLibreWinForms)' == 'true'" />
     <PackageReference Include="LibreWinForms.WindowsFormsIntegration" VersionOverride="$(ProGpuWpfLibreWinFormsPackageVersion)" GeneratePathProperty="$(ProGpuWpfUseCanonicalLibreWinForms)" Condition="'$(ProGpuWpfUsePortableWinFormsCompat)' == 'true' And '$(ProGpuWpfUseLibreWinForms)' == 'true'" />
     <PackageReference Include="LibreWPF.WinFormsCompat.System.Windows.Forms" VersionOverride="$(ProGpuWpfManagedPackageVersion)" Condition="'$(ProGpuWpfUsePortableWinFormsCompat)' == 'true' And '$(ProGpuWpfUseLibreWinForms)' != 'true'" />
     <PackageReference Include="LibreWPF.WinFormsCompat.WindowsFormsIntegration" VersionOverride="$(ProGpuWpfManagedPackageVersion)" Condition="'$(ProGpuWpfUsePortableWinFormsCompat)' == 'true' And '$(ProGpuWpfUseLibreWinForms)' != 'true'" />
+  </ItemGroup>
+
+  <ItemGroup Condition="'$(ProGpuWpfUsePortableFrameworkReferences)' == 'true' And '$(ProGpuWpfReferenceMode)' == 'Package' And '$(ManagePackageVersionsCentrally)' == 'true' And '$(_LibreWpfIsFerroUiBackend)' != 'true'">
+    <PackageReference Include="LibreWPF.ProGPU" VersionOverride="$(ProGpuWpfPackageVersion)" />
+    <PackageReference Include="LibreWPF.Interop" VersionOverride="$(ProGpuPackageVersion)" />
+    <PackageReference Include="ProGPU.Backend" VersionOverride="$(ProGpuPackageVersion)" />
+    <PackageReference Include="ProGPU.Backend.Native" VersionOverride="$(ProGpuPackageVersion)" />
+    <PackageReference Include="ProGPU.DirectX" VersionOverride="$(ProGpuPackageVersion)" />
+    <PackageReference Include="ProGPU.Scene" VersionOverride="$(ProGpuPackageVersion)" />
+    <PackageReference Include="ProGPU.Vector" VersionOverride="$(ProGpuPackageVersion)" />
+    <PackageReference Include="ProGPU.Text" VersionOverride="$(ProGpuPackageVersion)" />
+    <PackageReference Include="ProGPU.Compute" VersionOverride="$(ProGpuPackageVersion)" />
+    <PackageReference Include="ProGPU.Transpiler" VersionOverride="$(ProGpuPackageVersion)" />
+  </ItemGroup>
+
+  <ItemGroup Condition="'$(ProGpuWpfUsePortableFrameworkReferences)' == 'true' And '$(ProGpuWpfReferenceMode)' == 'Package' And '$(ManagePackageVersionsCentrally)' == 'true' And '$(_LibreWpfIsFerroUiBackend)' == 'true' And '$(LibreWpfFerroUiProjectPath)' == ''">
+    <PackageReference Include="LibreWPF.Interop" VersionOverride="$(ProGpuPackageVersion)" />
+    <PackageReference Include="LibreWPF.Hosting" VersionOverride="$(LibreWpfFerroUiPackageVersion)" />
+    <PackageReference Include="LibreWPF.FerroUI" VersionOverride="$(LibreWpfFerroUiPackageVersion)" />
   </ItemGroup>
 
   <ItemGroup Condition="'$(ProGpuWpfUsePortableFrameworkReferences)' == 'true' And '$(_LibreWpfIsFerroUiBackend)' == 'true' And '$(LibreWpfFerroUiProjectPath)' != ''">
