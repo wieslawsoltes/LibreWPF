@@ -3407,12 +3407,12 @@ public unsafe sealed class ProGpuWpfWindowHost : IDisposable
                 }
             }
 
-            if (!CanContinueRenderFrame(frameTarget, frameWindow)) return;
             bool allowRetainedDamage = Draw == null && WpfDraw == null && Render == null && _portablePopupBridges.Count == 0;
             ReadOnlySpan<global::ProGPU.Scene.Rect> retainedDamageRects =
                 allowRetainedDamage && replayedDirtyBranchesOnly
-                    ? _target.LastDirtyBranchDamageRects
+                    ? frameTarget.LastDirtyBranchDamageRects
                     : ReadOnlySpan<global::ProGPU.Scene.Rect>.Empty;
+            if (!CanContinueRenderFrame(frameTarget, frameWindow)) return;
             if (Present(
                     logicalWidth,
                     logicalHeight,
