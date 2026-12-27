@@ -349,6 +349,13 @@ internal sealed class ProGpuRetainedCompositionCommandSink :
         visual.Effect = state.Effect;
         visual.EffectSourceTranslation = sourceTranslation;
         visual.CacheAsLayer = state.CacheAsLayer;
+        visual.BoundTransformSource = state.TransformSource;
+        visual.CanUsePlacementOnlyDirtyUpdate =
+            state.IsVisible &&
+            state.Effect == null &&
+            state.OpacityMask == null &&
+            !state.CacheAsLayer &&
+            !state.ContentBounds.HasValue;
     }
 
     private static bool TryGetEffectSourceTranslation(ProGpuEffectBase? effect, WpfReplayRect? bounds,
@@ -885,14 +892,226 @@ internal sealed class ProGpuRetainedCompositionCommandSink :
         public void Dispose()
         {
             Sink.Dispose();
+            Visual.UpdateLocalRenderBounds();
+            if (Visual.Context.Commands.Count != 0)
+            {
+                Visual.Invalidate();
+            }
         }
     }
 }
 
 internal sealed class ProGpuRetainedDrawingVisual : ProGpuContainerVisual,
-    global::ProGPU.Scene.ISourceGeometryHitTestCommands
+    global::ProGPU.Scene.ISourceGeometryHitTestCommands,
+    global::ProGPU.Scene.IOwnedRenderCommandCache,
+    global::ProGPU.Scene.IIncrementalRenderCommandCache
 {
+    private global::ProGPU.Scene.Rect? _localRenderBounds;
+
     public ProGpuDrawingContext Context { get; } = new();
+
+    public override global::ProGPU.Scene.Rect? LocalRenderBounds => _localRenderBounds;
+
+    internal bool CanUsePlacementOnlyDirtyUpdate { get; set; }
+
+    internal object? BoundTransformSource { get; set; }
+
+    internal void InvalidatePlacementOnly() => InvalidatePlacementState();
+
+    internal void ClearLocalRenderBounds() => _localRenderBounds = null;
+
+    internal void UpdateLocalRenderBounds()
+    {
+        var commands = Context.Commands;
+        int count = commands.Count;
+        if (count == 0)
+        {
+            _localRenderBounds = default(global::ProGPU.Scene.Rect);
+            return;
+        }
+
+        if (count > 64)
+        {
+            _localRenderBounds = null;
+            return;
+        }
+
+        bool hasRect = false;
+        float minX = float.PositiveInfinity;
+        float minY = float.PositiveInfinity;
+        float maxX = float.NegativeInfinity;
+        float maxY = float.NegativeInfinity;
+
+        for (int i = 0; i < count; i++)
+        {
+            var cmd = commands[i];
+            if (cmd.Type is global::ProGPU.Scene.RenderCommandType.PushClip
+                or global::ProGPU.Scene.RenderCommandType.PopClip
+                or global::ProGPU.Scene.RenderCommandType.PushOpacity
+                or global::ProGPU.Scene.RenderCommandType.PopOpacity
+                or global::ProGPU.Scene.RenderCommandType.PushGeometryClip
+                or global::ProGPU.Scene.RenderCommandType.PopGeometryClip
+                or global::ProGPU.Scene.RenderCommandType.PushOpacityMask
+                or global::ProGPU.Scene.RenderCommandType.PopOpacityMask
+                or global::ProGPU.Scene.RenderCommandType.PushBlendMode
+                or global::ProGPU.Scene.RenderCommandType.PopBlendMode)
+            {
+                continue;
+            }
+
+            float cmdMinX, cmdMinY, cmdMaxX, cmdMaxY;
+            float strokePad = cmd.Pen is { Thickness: > 0f } pen ? pen.Thickness * 0.5f + 2f : 0f;
+
+            switch (cmd.Type)
+            {
+                case global::ProGPU.Scene.RenderCommandType.DrawRect:
+                case global::ProGPU.Scene.RenderCommandType.DrawRoundedRect:
+                {
+                    cmdMinX = cmd.Rect.X - strokePad;
+                    cmdMinY = cmd.Rect.Y - strokePad;
+                    cmdMaxX = cmd.Rect.X + cmd.Rect.Width + strokePad;
+                    cmdMaxY = cmd.Rect.Y + cmd.Rect.Height + strokePad;
+                    break;
+                }
+                case global::ProGPU.Scene.RenderCommandType.DrawTexture:
+                {
+                    if (cmd.HasTextureDestinationQuad || cmd.TexturePatches != null)
+                    {
+                        _localRenderBounds = null;
+                        return;
+                    }
+                    cmdMinX = cmd.Rect.X;
+                    cmdMinY = cmd.Rect.Y;
+                    cmdMaxX = cmd.Rect.X + cmd.Rect.Width;
+                    cmdMaxY = cmd.Rect.Y + cmd.Rect.Height;
+                    break;
+                }
+                case global::ProGPU.Scene.RenderCommandType.DrawPath:
+                {
+                    if (cmd.Path == null || !cmd.Path.TryGetBounds(out Vector2 pMin, out Vector2 pMax))
+                    {
+                        _localRenderBounds = null;
+                        return;
+                    }
+                    float pathPad = cmd.Pen is { Thickness: > 0f } pathPen
+                        ? pathPen.Thickness * MathF.Max(1f, pathPen.MiterLimit) + 2f
+                        : 1f;
+                    cmdMinX = pMin.X - pathPad;
+                    cmdMinY = pMin.Y - pathPad;
+                    cmdMaxX = pMax.X + pathPad;
+                    cmdMaxY = pMax.Y + pathPad;
+                    break;
+                }
+                case global::ProGPU.Scene.RenderCommandType.DrawLine:
+                {
+                    float linePad = strokePad + 1f;
+                    cmdMinX = MathF.Min(cmd.Position.X, cmd.Position2.X) - linePad;
+                    cmdMinY = MathF.Min(cmd.Position.Y, cmd.Position2.Y) - linePad;
+                    cmdMaxX = MathF.Max(cmd.Position.X, cmd.Position2.X) + linePad;
+                    cmdMaxY = MathF.Max(cmd.Position.Y, cmd.Position2.Y) + linePad;
+                    break;
+                }
+                case global::ProGPU.Scene.RenderCommandType.DrawEllipse:
+                {
+                    float rx = MathF.Abs(cmd.RadiusX) + strokePad;
+                    float ry = MathF.Abs(cmd.RadiusY) + strokePad;
+                    cmdMinX = cmd.Position.X - rx;
+                    cmdMinY = cmd.Position.Y - ry;
+                    cmdMaxX = cmd.Position.X + rx;
+                    cmdMaxY = cmd.Position.Y + ry;
+                    break;
+                }
+                case global::ProGPU.Scene.RenderCommandType.DrawCircle:
+                {
+                    float r = MathF.Abs(cmd.RadiusX) + strokePad;
+                    cmdMinX = cmd.Position.X - r;
+                    cmdMinY = cmd.Position.Y - r;
+                    cmdMaxX = cmd.Position.X + r;
+                    cmdMaxY = cmd.Position.Y + r;
+                    break;
+                }
+                case global::ProGPU.Scene.RenderCommandType.DrawGlyphRun:
+                case global::ProGPU.Scene.RenderCommandType.DrawText:
+                case global::ProGPU.Scene.RenderCommandType.DrawHintedGlyphs:
+                {
+                    if (!float.IsFinite(Size.X) || !float.IsFinite(Size.Y) || Size.X <= 0f || Size.Y <= 0f)
+                    {
+                        _localRenderBounds = null;
+                        return;
+                    }
+                    cmdMinX = -16f;
+                    cmdMinY = -12f;
+                    cmdMaxX = Size.X + 16f;
+                    cmdMaxY = Size.Y + 12f;
+                    break;
+                }
+                default:
+                    _localRenderBounds = null;
+                    return;
+            }
+
+            if (!float.IsFinite(cmdMinX) || !float.IsFinite(cmdMinY) ||
+                !float.IsFinite(cmdMaxX) || !float.IsFinite(cmdMaxY))
+            {
+                _localRenderBounds = null;
+                return;
+            }
+
+            if (cmd.Transform != default && cmd.Transform != Matrix4x4.Identity)
+            {
+                Matrix4x4 t = cmd.Transform;
+                if (!float.IsFinite(t.M11) || !float.IsFinite(t.M12) ||
+                    !float.IsFinite(t.M21) || !float.IsFinite(t.M22) ||
+                    !float.IsFinite(t.M41) || !float.IsFinite(t.M42) ||
+                    MathF.Abs(t.M14) > 0.0001f || MathF.Abs(t.M24) > 0.0001f || MathF.Abs(t.M44 - 1f) > 0.0001f)
+                {
+                    _localRenderBounds = null;
+                    return;
+                }
+                Vector2 c0 = Vector2.Transform(new Vector2(cmdMinX, cmdMinY), t);
+                Vector2 c1 = Vector2.Transform(new Vector2(cmdMaxX, cmdMinY), t);
+                Vector2 c2 = Vector2.Transform(new Vector2(cmdMinX, cmdMaxY), t);
+                Vector2 c3 = Vector2.Transform(new Vector2(cmdMaxX, cmdMaxY), t);
+                cmdMinX = MathF.Min(MathF.Min(c0.X, c1.X), MathF.Min(c2.X, c3.X));
+                cmdMaxX = MathF.Max(MathF.Max(c0.X, c1.X), MathF.Max(c2.X, c3.X));
+                cmdMinY = MathF.Min(MathF.Min(c0.Y, c1.Y), MathF.Min(c2.Y, c3.Y));
+                cmdMaxY = MathF.Max(MathF.Max(c0.Y, c1.Y), MathF.Max(c2.Y, c3.Y));
+            }
+
+            if (!hasRect)
+            {
+                minX = cmdMinX;
+                minY = cmdMinY;
+                maxX = cmdMaxX;
+                maxY = cmdMaxY;
+                hasRect = true;
+            }
+            else
+            {
+                if (cmdMinX < minX) minX = cmdMinX;
+                if (cmdMinY < minY) minY = cmdMinY;
+                if (cmdMaxX > maxX) maxX = cmdMaxX;
+                if (cmdMaxY > maxY) maxY = cmdMaxY;
+            }
+        }
+
+        _localRenderBounds = hasRect
+            ? new global::ProGPU.Scene.Rect(minX, minY, MathF.Max(0f, maxX - minX), MathF.Max(0f, maxY - minY))
+            : default(global::ProGPU.Scene.Rect);
+    }
+
+    public bool HasRenderCommands => Context.Commands.Count != 0;
+
+    // Avoid splitting batched 1-command rectangles/glyphs into separate draw calls
+    // or thrashing the bounded incremental page cache; keep complex multi-command
+    // drawings (charts, rich paragraphs, custom OnRender visuals) pinned instead.
+    public bool CanCacheIncrementalPage => Context.Commands.Count >= 8;
+
+    public ProGpuDrawingContext GetOrUpdateRenderCommandCache() => Context;
+
+    public int RenderCommandCount => Context.Commands.Count;
+
+    public global::ProGPU.Scene.RenderCommand GetRenderCommand(int index) => Context.Commands[index];
 
     public ProGpuDrawingContext SourceHitTestCommands => Context;
 

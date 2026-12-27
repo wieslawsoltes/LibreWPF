@@ -134,6 +134,8 @@ public unsafe sealed class ProGpuWpfWindowHost : IDisposable
     private bool _ownsRenderScheduler;
     private bool _isRendering;
     private bool _isRenderingLiveResize;
+    private bool _frameUseRetainedTarget;
+    private bool _frameUseRetainedDamageRects;
     private bool _isInNativeWindowCloseCallback;
     private bool _isForwardingPlatformInput;
     private bool _isProcessingRenderSchedulerWakeup;
@@ -3304,6 +3306,7 @@ public unsafe sealed class ProGpuWpfWindowHost : IDisposable
                 dpiScaleX,
                 dpiScaleY);
 
+            bool replayedDirtyBranchesOnly = false;
             using (IDisposable? renderDataSinkProviderRegistration = RegisterRenderDataSinkProvider(drawingFrame, activeWpfImageSourceAdapter))
             {
                 if (!CanContinueRenderFrame(frameTarget, frameWindow)) return;
@@ -3330,6 +3333,7 @@ public unsafe sealed class ProGpuWpfWindowHost : IDisposable
                         {
                             LastVisualReplayResult = branchReplayResult;
                             RetainedWpfBranchReplayCount++;
+                            replayedDirtyBranchesOnly = true;
                         }
                         else
                         {
@@ -3405,6 +3409,9 @@ public unsafe sealed class ProGpuWpfWindowHost : IDisposable
                 }
             }
 
+            bool allowRetainedDamage = Draw == null && WpfDraw == null && Render == null && _portablePopupBridges.Count == 0;
+            _frameUseRetainedTarget = allowRetainedDamage;
+            _frameUseRetainedDamageRects = allowRetainedDamage && replayedDirtyBranchesOnly;
             if (!CanContinueRenderFrame(frameTarget, frameWindow)) return;
             if (Present(
                     logicalWidth,
@@ -3515,18 +3522,38 @@ public unsafe sealed class ProGpuWpfWindowHost : IDisposable
                 RequestPresentationRetryAndWakeNativeLoop();
                 return false;
             }
-            _target.Render(
-                logicalWidth,
-                logicalHeight,
-                pixelWidth,
-                pixelHeight,
-                new ProGpuRenderTargetViewport(
-                    viewportX,
-                    viewportY,
-                    ResolveGeometryViewportDimension(viewportWidth, pixelWidth),
-                    ResolveGeometryViewportDimension(viewportHeight, pixelHeight)),
-                (float)dpiScale,
-                targetView);
+            var viewport = new ProGpuRenderTargetViewport(
+                viewportX,
+                viewportY,
+                ResolveGeometryViewportDimension(viewportWidth, pixelWidth),
+                ResolveGeometryViewportDimension(viewportHeight, pixelHeight));
+            if (_frameUseRetainedTarget)
+            {
+                ReadOnlySpan<global::ProGPU.Scene.Rect> damageRects = _frameUseRetainedDamageRects
+                    ? _target.LastDirtyBranchDamageRects
+                    : ReadOnlySpan<global::ProGPU.Scene.Rect>.Empty;
+                _target.RenderRetained(
+                    logicalWidth,
+                    logicalHeight,
+                    pixelWidth,
+                    pixelHeight,
+                    viewport,
+                    (float)dpiScale,
+                    targetView,
+                    damageRects,
+                    forceFullRedraw: damageRects.IsEmpty);
+            }
+            else
+            {
+                _target.Render(
+                    logicalWidth,
+                    logicalHeight,
+                    pixelWidth,
+                    pixelHeight,
+                    viewport,
+                    (float)dpiScale,
+                    targetView);
+            }
             _target.Context.Wgpu.SurfacePresent(_target.Context.Surface);
             return true;
         }

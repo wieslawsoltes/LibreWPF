@@ -561,7 +561,7 @@ public sealed class WpfRetainedVisualBranchMap
         for (var i = 0; i < visualCount; i++)
         {
             var visual = visuals[i];
-            visual.Invalidate();
+            InvalidateVisualForDirtySource(visual, source);
             invalidatedVisualCount++;
 
             if (!_sourceOwnersByVisual.TryGetValue(visual, out var sourceOwners))
@@ -633,6 +633,10 @@ public sealed class WpfRetainedVisualBranchMap
                 {
                     var visual = visuals[i];
                     if (_scratchInvalidatedVisuals.Add(visual))
+                    {
+                        InvalidateVisualForDirtySource(visual, source);
+                    }
+                    else if (!IsTransformOnlyDirtySourceForVisual(visual, source))
                     {
                         visual.Invalidate();
                     }
@@ -794,6 +798,83 @@ public sealed class WpfRetainedVisualBranchMap
                 sourceOwners.TryGetSingle(out replaySource))
             {
                 replayVisual = current;
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static bool IsTransformOnlyDirtySourceForVisual(ProGpuVisual visual, object source)
+    {
+        return visual is ProGpuRetainedDrawingVisual { CanUsePlacementOnlyDirtyUpdate: true } retained &&
+            retained.BoundTransformSource != null &&
+            ReferenceEquals(retained.BoundTransformSource, source);
+    }
+
+    private static void InvalidateVisualForDirtySource(ProGpuVisual visual, object source)
+    {
+        if (visual is ProGpuRetainedDrawingVisual { CanUsePlacementOnlyDirtyUpdate: true } retained &&
+            retained.BoundTransformSource != null &&
+            ReferenceEquals(retained.BoundTransformSource, source))
+        {
+            retained.InvalidatePlacementOnly();
+            return;
+        }
+
+        visual.Invalidate();
+    }
+
+    internal bool IsSubtreeDirtyOnlyBySource(
+        ProGpuVisual branchRoot,
+        HashSet<object> dirtySources,
+        object allowedSource)
+    {
+        if (_visualsBySource.TryGetValue(allowedSource, out var allowedVisuals))
+        {
+            for (var i = 0; i < allowedVisuals.Count; i++)
+            {
+                var mapped = allowedVisuals[i];
+                if (!ReferenceEquals(mapped, branchRoot) && IsStrictDescendantOf(mapped, branchRoot))
+                {
+                    return false;
+                }
+            }
+        }
+
+        var enumerator = dirtySources.GetEnumerator();
+        while (enumerator.MoveNext())
+        {
+            var dirtySource = enumerator.Current;
+            if (ReferenceEquals(dirtySource, allowedSource))
+            {
+                continue;
+            }
+
+            if (!_visualsBySource.TryGetValue(dirtySource, out var visuals))
+            {
+                return false;
+            }
+
+            for (var i = 0; i < visuals.Count; i++)
+            {
+                var mapped = visuals[i];
+                if (ReferenceEquals(mapped, branchRoot) || IsStrictDescendantOf(mapped, branchRoot))
+                {
+                    return false;
+                }
+            }
+        }
+
+        return true;
+    }
+
+    private static bool IsStrictDescendantOf(ProGpuVisual visual, ProGpuVisual ancestor)
+    {
+        for (var current = visual.Parent; current != null; current = current.Parent)
+        {
+            if (ReferenceEquals(current, ancestor))
+            {
                 return true;
             }
         }
@@ -1591,7 +1672,8 @@ internal readonly struct WpfRetainedVisualState
         MediaBrush? opacityMask = null,
         WpfReplayRect? opacityMaskBounds = null,
         WpfReplayRect? outerClipBounds = null,
-        bool isVisible = true)
+        bool isVisible = true,
+        object? transformSource = null)
     {
         Offset = offset;
         _isHidden = !isVisible;
@@ -1605,6 +1687,7 @@ internal readonly struct WpfRetainedVisualState
         ContentBounds = contentBounds;
         OpacityMask = opacityMask;
         OpacityMaskBounds = opacityMaskBounds;
+        TransformSource = transformSource;
     }
 
     public Vector2 Offset { get; }
@@ -1630,6 +1713,8 @@ internal readonly struct WpfRetainedVisualState
     public MediaBrush? OpacityMask { get; }
 
     public WpfReplayRect? OpacityMaskBounds { get; }
+
+    public object? TransformSource { get; }
 }
 
 internal interface IWpfRetainedVisualStateSink

@@ -520,12 +520,14 @@ public sealed class WpfVisualTreeRenderer
             return false;
         }
 
+        object? resolvedTransformSource = null;
         if (TryReadVisualTransform(visual, out var transformValue))
         {
             if (!WpfResourceResolver.TryAdaptTransformMatrix(transformValue, out transform))
             {
                 return false;
             }
+            resolvedTransformSource = transformValue;
         }
 
         if (TryReadOffset(visual, out var offsetX, out var offsetY))
@@ -616,7 +618,8 @@ public sealed class WpfVisualTreeRenderer
             contentBounds: null,
             opacityMask: opacityMask,
             opacityMaskBounds: opacityMaskBounds,
-            outerClipBounds: outerClipBounds);
+            outerClipBounds: outerClipBounds,
+            transformSource: resolvedTransformSource);
         return true;
     }
 
