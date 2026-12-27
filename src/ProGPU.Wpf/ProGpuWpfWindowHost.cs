@@ -134,6 +134,8 @@ public unsafe sealed class ProGpuWpfWindowHost : IDisposable
     private bool _ownsRenderScheduler;
     private bool _isRendering;
     private bool _isRenderingLiveResize;
+    private bool _frameUseRetainedTarget;
+    private bool _frameUseRetainedDamageRects;
     private bool _isInNativeWindowCloseCallback;
     private bool _isForwardingPlatformInput;
     private bool _isProcessingRenderSchedulerWakeup;
@@ -3408,10 +3410,8 @@ public unsafe sealed class ProGpuWpfWindowHost : IDisposable
             }
 
             bool allowRetainedDamage = Draw == null && WpfDraw == null && Render == null && _portablePopupBridges.Count == 0;
-            ReadOnlySpan<global::ProGPU.Scene.Rect> retainedDamageRects =
-                allowRetainedDamage && replayedDirtyBranchesOnly
-                    ? frameTarget.LastDirtyBranchDamageRects
-                    : ReadOnlySpan<global::ProGPU.Scene.Rect>.Empty;
+            _frameUseRetainedTarget = allowRetainedDamage;
+            _frameUseRetainedDamageRects = allowRetainedDamage && replayedDirtyBranchesOnly;
             if (!CanContinueRenderFrame(frameTarget, frameWindow)) return;
             if (Present(
                     logicalWidth,
@@ -3422,9 +3422,7 @@ public unsafe sealed class ProGpuWpfWindowHost : IDisposable
                     viewportY,
                     viewportWidth,
                     viewportHeight,
-                    dpiScale,
-                    allowRetainedDamage,
-                    retainedDamageRects))
+                    dpiScale))
             {
                 RecordPresentedFrame(CaptureFrameState(
                     _target,
@@ -3479,9 +3477,7 @@ public unsafe sealed class ProGpuWpfWindowHost : IDisposable
         uint viewportY,
         uint viewportWidth,
         uint viewportHeight,
-        double dpiScale,
-        bool useRetainedTarget = false,
-        ReadOnlySpan<global::ProGPU.Scene.Rect> damageRects = default)
+        double dpiScale)
     {
         if (_target == null)
         {
@@ -3531,8 +3527,11 @@ public unsafe sealed class ProGpuWpfWindowHost : IDisposable
                 viewportY,
                 ResolveGeometryViewportDimension(viewportWidth, pixelWidth),
                 ResolveGeometryViewportDimension(viewportHeight, pixelHeight));
-            if (useRetainedTarget)
+            if (_frameUseRetainedTarget)
             {
+                ReadOnlySpan<global::ProGPU.Scene.Rect> damageRects = _frameUseRetainedDamageRects
+                    ? _target.LastDirtyBranchDamageRects
+                    : ReadOnlySpan<global::ProGPU.Scene.Rect>.Empty;
                 _target.RenderRetained(
                     logicalWidth,
                     logicalHeight,
