@@ -1,0 +1,20 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <AssemblyName>LibreWPF.FerroUI</AssemblyName>
+    <RootNamespace>LibreWPF.FerroUI</RootNamespace>
+    <PackageId>LibreWPF.FerroUI</PackageId>
+    <Description>Standalone FerroUI windowing, rendering, and retained-compositor backend for LibreWPF with zero ProGPU and zero Silk.NET dependencies.</Description>
+    <PackageTags>librewpf;ferroui;wpf;compositor;skia;vello;cross-platform;desktop</PackageTags>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <SignAssembly Condition="'$(ProGPUStrongNameKeyFile)' != '' And Exists('$(ProGPUStrongNameKeyFile)')">true</SignAssembly>
+    <AssemblyOriginatorKeyFile Condition="'$(ProGPUStrongNameKeyFile)' != '' And Exists('$(ProGPUStrongNameKeyFile)')">$(ProGPUStrongNameKeyFile)</AssemblyOriginatorKeyFile>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\LibreWPF.Hosting\LibreWPF.Hosting.csproj" />
+    <ProjectReference Include="..\ProGPU.Wpf.Interop\ProGPU.Wpf.Interop.csproj" />
+  </ItemGroup>
+</Project>

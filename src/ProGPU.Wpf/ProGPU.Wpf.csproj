@@ -45,6 +45,14 @@
     <ProjectReference Include="..\..\src\ProGPU.Wpf.Interop\ProGPU.Wpf.Interop.csproj" />
   </ItemGroup>
 
+  <ItemGroup Condition="'$(LibreWpfEnableHostingAdapter)' != 'true'">
+    <Compile Remove="ProGpuWpfBackendProvider.cs" />
+  </ItemGroup>
+
+  <ItemGroup Condition="'$(LibreWpfEnableHostingAdapter)' == 'true'">
+    <ProjectReference Include="..\..\src\LibreWPF.Hosting\LibreWPF.Hosting.csproj" />
+  </ItemGroup>
+
   <Target Name="_ProGpuWpfRemoveNetCoreWindowsBaseFacade"
           BeforeTargets="ResolveAssemblyReferences"
           DependsOnTargets="ResolveTargetingPackAssets;ResolveLockFileReferences">

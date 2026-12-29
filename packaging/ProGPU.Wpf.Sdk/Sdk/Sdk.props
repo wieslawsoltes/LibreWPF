@@ -32,6 +32,10 @@
     <ProGpuWpfSilkNetVersion Condition="'$(ProGpuWpfSilkNetVersion)' == ''">2.23.0</ProGpuWpfSilkNetVersion>
     <ProGpuWpfOpenFontSharpVersion Condition="'$(ProGpuWpfOpenFontSharpVersion)' == ''">1.0.0</ProGpuWpfOpenFontSharpVersion>
     <ProGpuWpfStbImageSharpVersion Condition="'$(ProGpuWpfStbImageSharpVersion)' == ''">2.30.15</ProGpuWpfStbImageSharpVersion>
+    <LibreWpfBackend Condition="'$(LibreWpfBackend)' == ''"></LibreWpfBackend>
+    <LibreWpfWindowBackend Condition="'$(LibreWpfWindowBackend)' == ''">Auto</LibreWpfWindowBackend>
+    <LibreWpfRenderBackend Condition="'$(LibreWpfRenderBackend)' == ''">Auto</LibreWpfRenderBackend>
+    <LibreWpfFerroUiPackageVersion Condition="'$(LibreWpfFerroUiPackageVersion)' == ''">$(ProGpuWpfSdkVersion)</LibreWpfFerroUiPackageVersion>
   </PropertyGroup>
 
   <Import Sdk="Microsoft.NET.Sdk.WindowsDesktop" Project="Sdk.props" />

@@ -1,15 +1,26 @@
 <Project>
   <PropertyGroup>
     <!-- ProGPU's pinned sparse checkout is external/LibreWPF; ordinary
-         LibreWPF checkouts continue to use their own pinned submodule. -->
+         LibreWPF checkouts continue to use their own pinned submodule, and
+         standalone FerroUI checkouts can build without external/ProGPU. -->
     <ProGpuSourceRoot Condition="'$(ProGpuSourceRoot)' == '' And Exists('$(MSBuildThisFileDirectory)../../../eng/framework-sources.json') And Exists('$(MSBuildThisFileDirectory)../../../src/ProGPU.Backend/ProGPU.Backend.csproj')">$(MSBuildThisFileDirectory)../../../</ProGpuSourceRoot>
+    <ProGpuSourceRoot Condition="'$(ProGpuSourceRoot)' == '' And Exists('$(MSBuildThisFileDirectory)../external/ProGPU/Directory.Build.props')">$(MSBuildThisFileDirectory)../external/ProGPU/</ProGpuSourceRoot>
+    <ProGpuSourceRoot Condition="'$(ProGpuSourceRoot)' == '' And Exists('$(MSBuildThisFileDirectory)../../ProGPU/Directory.Build.props')">$(MSBuildThisFileDirectory)../../ProGPU/</ProGpuSourceRoot>
     <ProGpuSourceRoot Condition="'$(ProGpuSourceRoot)' == ''">$(MSBuildThisFileDirectory)../external/ProGPU/</ProGpuSourceRoot>
     <ProGpuSourceRoot>$([MSBuild]::NormalizeDirectory('$(ProGpuSourceRoot)'))</ProGpuSourceRoot>
-    <DirectoryPackagesPropsPath>$(ProGpuSourceRoot)/Directory.Packages.props</DirectoryPackagesPropsPath>
+    <DirectoryPackagesPropsPath Condition="Exists('$(ProGpuSourceRoot)/Directory.Packages.props')">$(ProGpuSourceRoot)/Directory.Packages.props</DirectoryPackagesPropsPath>
     <RepositoryUrl>https://github.com/wieslawsoltes/LibreWPF</RepositoryUrl>
     <PackageProjectUrl>https://github.com/wieslawsoltes/LibreWPF</PackageProjectUrl>
   </PropertyGroup>
-  <Import Project="$(ProGpuSourceRoot)/Directory.Build.props" />
+  <Import Project="$(ProGpuSourceRoot)/Directory.Build.props"
+          Condition="Exists('$(ProGpuSourceRoot)/Directory.Build.props')" />
+  <PropertyGroup Condition="!Exists('$(ProGpuSourceRoot)/Directory.Build.props')">
+    <ManagePackageVersionsCentrally>false</ManagePackageVersionsCentrally>
+    <EnableNETAnalyzers>false</EnableNETAnalyzers>
+    <TreatWarningsAsErrors>false</TreatWarningsAsErrors>
+    <CodeAnalysisTreatWarningsAsErrors>false</CodeAnalysisTreatWarningsAsErrors>
+    <WarningsAsErrors></WarningsAsErrors>
+  </PropertyGroup>
   <ItemGroup>
     <None Remove="$(ProGpuSourceRoot)/README.md" />
     <None Include="$(MSBuildThisFileDirectory)../README.md" Pack="true" PackagePath="\" Visible="false" />

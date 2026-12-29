@@ -11,7 +11,9 @@ internal static class ProGpuWpfSdkPortableBootstrap
         if (global::System.Reflection.Assembly.GetEntryAssembly() != typeof(ProGpuWpfSdkPortableBootstrap).Assembly)
             return;
 
-#if PROGPU_WPF_BOOTSTRAP_WPF
+#if LIBREWPF_BACKEND_FERROUI && PROGPU_WPF_BOOTSTRAP_WPF
+        InitializeFerroUiWpf();
+#elif PROGPU_WPF_BOOTSTRAP_WPF
         bool enableNativeModalSessions = ReadWpfStartupOptions();
 #if !PROGPU_WPF_NATIVE_MIL
         if (global::System.OperatingSystem.IsWindows())
@@ -26,7 +28,7 @@ internal static class ProGpuWpfSdkPortableBootstrap
 #endif
     }
 
-#if PROGPU_WPF_USE_LIBREWINFORMS || PROGPU_WPF_BOOTSTRAP_WPF
+#if PROGPU_WPF_USE_LIBREWINFORMS || (PROGPU_WPF_BOOTSTRAP_WPF && !LIBREWPF_BACKEND_FERROUI)
     [global::System.Runtime.CompilerServices.MethodImpl(global::System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
     private static void InitializeWindowsForms(bool enableNativeModalSessions)
     {
@@ -52,7 +54,7 @@ internal static class ProGpuWpfSdkPortableBootstrap
     }
 #endif
 
-#if PROGPU_WPF_BOOTSTRAP_WPF
+#if PROGPU_WPF_BOOTSTRAP_WPF && !LIBREWPF_BACKEND_FERROUI
     [global::System.Runtime.CompilerServices.MethodImpl(global::System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
     private static bool ReadWpfStartupOptions()
         => global::System.Windows.Media.ProGPU.ProGpuWpfStartupOptions.ParseArguments(
@@ -134,11 +136,35 @@ internal static class ProGpuWpfSdkPortableBootstrap
 #endif
         global::System.Windows.Media.ProGPU.WpfPortableWindowActivation.TryRegisterPresentationCoreClipboardService();
     }
+#endif
 
-#if PROGPU_WPF_USE_LIBREWINFORMS
+#if PROGPU_WPF_BOOTSTRAP_WPF && PROGPU_WPF_USE_LIBREWINFORMS
     [global::System.Runtime.CompilerServices.MethodImpl(global::System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
     private static void EnableWindowsFormsInterop()
         => global::System.Windows.Forms.Integration.WindowsFormsHost.EnableWindowsFormsInterop();
 #endif
+
+#if LIBREWPF_BACKEND_FERROUI && PROGPU_WPF_BOOTSTRAP_WPF
+    [global::System.Runtime.CompilerServices.MethodImpl(global::System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    private static void InitializeFerroUiWpf()
+    {
+        string? windowBackend = global::System.AppContext.GetData("LibreWPF.FerroUI.WindowBackend") as string;
+        string? renderBackend = global::System.AppContext.GetData("LibreWPF.FerroUI.RenderBackend") as string;
+        global::LibreWPF.FerroUI.FerroWpfPlatform.Bootstrap(windowBackend, renderBackend);
+#if PROGPU_WPF_USE_LIBREWINFORMS
+        InitializeWindowsForms(enableNativeModalSessions: false);
+#endif
+        RunFerroUiDesktopModuleConstructors();
+        global::LibreWPF.FerroUI.FerroWpfPlatform.ActivatePortableServices();
+    }
+
+    [global::System.Runtime.CompilerServices.MethodImpl(global::System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    private static void RunFerroUiDesktopModuleConstructors()
+    {
+        global::System.Runtime.CompilerServices.RuntimeHelpers.RunModuleConstructor(
+            typeof(global::System.Windows.Application).Module.ModuleHandle);
+        global::System.Runtime.CompilerServices.RuntimeHelpers.RunModuleConstructor(
+            typeof(global::System.Windows.Clipboard).Module.ModuleHandle);
+    }
 #endif
 }

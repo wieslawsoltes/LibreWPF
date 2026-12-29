@@ -1,0 +1,24 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <OutputType>Exe</OutputType>
+    <IsPackable>false</IsPackable>
+    <IsTestProject>true</IsTestProject>
+    <UseMicrosoftTestingPlatformRunner>true</UseMicrosoftTestingPlatformRunner>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <NuGetAudit>false</NuGetAudit>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="xunit.v3.core.mtp-v2" Version="4.0.0-pre.81" />
+    <PackageReference Include="xunit.v3.assert" Version="4.0.0-pre.81" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\LibreWPF.FerroUI\LibreWPF.FerroUI.csproj" />
+    <ProjectReference Include="..\LibreWPF.Hosting\LibreWPF.Hosting.csproj" />
+    <ProjectReference Include="..\ProGPU.Wpf.Interop\ProGPU.Wpf.Interop.csproj" />
+  </ItemGroup>
+</Project>
