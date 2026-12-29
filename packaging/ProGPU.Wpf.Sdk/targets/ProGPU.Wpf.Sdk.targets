@@ -454,9 +454,10 @@
       <_ProGpuWpfSdkMutablePackageOutput Include="$(TargetDir)PresentationFramework.Royale.dll" />
       <_ProGpuWpfSdkMutablePackageOutput Include="$(TargetDir)System.Windows.Controls.Ribbon.dll" />
       <_ProGpuWpfSdkMutablePackageOutput Include="$(TargetDir)ProGPU.Wpf.dll" />
-      <_ProGpuWpfSdkMutablePackageOutput Include="$(TargetDir)ProGPU.Wpf.Interop.dll" Condition="'$(LibreWpfFerroUiProjectPath)' == ''" />
-      <_ProGpuWpfSdkMutablePackageOutput Include="$(TargetDir)LibreWPF.Hosting.dll" Condition="'$(LibreWpfFerroUiProjectPath)' == ''" />
-      <_ProGpuWpfSdkMutablePackageOutput Include="$(TargetDir)LibreWPF.FerroUI.dll" Condition="'$(LibreWpfFerroUiProjectPath)' == ''" />
+      <_ProGpuWpfSdkMutablePackageOutput Include="$(TargetDir)ProGPU.Wpf.Interop.dll" />
+      <_ProGpuWpfSdkMutablePackageOutput Include="$(TargetDir)LibreWPF.Hosting.dll" />
+      <_ProGpuWpfSdkMutablePackageOutput Include="$(TargetDir)LibreWPF.FerroUI.dll" />
+      <_ProGpuWpfSdkMutablePackageOutput Remove="$(TargetDir)ProGPU.Wpf.Interop.dll;$(TargetDir)LibreWPF.Hosting.dll;$(TargetDir)LibreWPF.FerroUI.dll" Condition="'$(LibreWpfFerroUiProjectPath)' != ''" />
       <_ProGpuWpfSdkMutablePackageOutput Include="$(TargetDir)ProGPU.Backend.dll" />
       <_ProGpuWpfSdkMutablePackageOutput Include="$(TargetDir)ProGPU.Backend.Native.dll" />
       <_ProGpuWpfSdkMutablePackageOutput Include="$(TargetDir)ProGPU.DirectX.dll" />
