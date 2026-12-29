@@ -404,6 +404,7 @@ public sealed class FerroWpfBackendProvider : ILibreWpfBackendProvider, IDisposa
         LibreWpfRenderBackendKind.ProGpu => FerroHostRenderBackend.ProGpu,
         LibreWpfRenderBackendKind.ProGpuRust => FerroHostRenderBackend.ProGpuRust,
         LibreWpfRenderBackendKind.SoftwareHeadless => FerroHostRenderBackend.SoftwareHeadless,
+        LibreWpfRenderBackendKind.SkiaGraphite => FerroHostRenderBackend.SkiaGraphite,
         _ => FerroHostRenderBackend.Auto,
     };
 
@@ -415,7 +416,9 @@ public sealed class FerroWpfBackendProvider : ILibreWpfBackendProvider, IDisposa
             caps |= LibreWpfBackendCapabilities.HeadlessWindowing;
         if ((nativeCaps & (FerroHostCapabilities.WinX11 | FerroHostCapabilities.WinWayland |
                            FerroHostCapabilities.WinWin32 | FerroHostCapabilities.WinMacOS |
-                           FerroHostCapabilities.WinVnc)) != 0)
+                           FerroHostCapabilities.WinVnc | FerroHostCapabilities.WinLinuxFb |
+                           FerroHostCapabilities.WinIOS | FerroHostCapabilities.WinAndroid |
+                           FerroHostCapabilities.WinBrowser)) != 0)
             caps |= LibreWpfBackendCapabilities.NativeWindowing;
         if ((nativeCaps & FerroHostCapabilities.CompositorRetained) != 0)
         {
@@ -426,8 +429,9 @@ public sealed class FerroWpfBackendProvider : ILibreWpfBackendProvider, IDisposa
         }
         if ((nativeCaps & (FerroHostCapabilities.RenVelloCpu | FerroHostCapabilities.RenVelloHybrid |
                            FerroHostCapabilities.RenVelloGpu | FerroHostCapabilities.RenSkia |
-                           FerroHostCapabilities.RenDirect2D | FerroHostCapabilities.RenQuartz |
-                           FerroHostCapabilities.RenProGpu | FerroHostCapabilities.RenProGpuRust)) != 0)
+                           FerroHostCapabilities.RenSkiaGraphite | FerroHostCapabilities.RenDirect2D |
+                           FerroHostCapabilities.RenQuartz | FerroHostCapabilities.RenProGpu |
+                           FerroHostCapabilities.RenProGpuRust)) != 0)
         {
             caps |= LibreWpfBackendCapabilities.ImmediateDrawing
                   | LibreWpfBackendCapabilities.OffscreenReadback

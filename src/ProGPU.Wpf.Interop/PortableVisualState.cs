@@ -5,6 +5,48 @@ public interface IPortableVisualStateSource
     bool TryGetPortableVisualState(out PortableVisualState state);
 }
 
+/// <summary>
+/// Zero-allocation stack snapshot combining visual state and layout bounds/clip metadata
+/// for high-frequency retained scene synchronization without per-visual heap allocations.
+/// </summary>
+public interface IPortableVisualFastStateSource
+{
+    bool TryGetPortableVisualFastState(out PortableVisualFastState state);
+}
+
+public readonly struct PortableVisualFastState
+{
+    public PortableVisualVisibility Visibility { get; init; }
+
+    public PortablePoint Offset { get; init; }
+
+    public object? Transform { get; init; }
+
+    public object? Clip { get; init; }
+
+    public bool HasScrollableAreaClip { get; init; }
+
+    public PortableRect ScrollableAreaClip { get; init; }
+
+    public double Opacity { get; init; }
+
+    public object? Effect { get; init; }
+
+    public object? BitmapEffect { get; init; }
+
+    public bool HasRenderSize { get; init; }
+
+    public PortableSize RenderSize { get; init; }
+
+    public bool ClipToBounds { get; init; }
+
+    public bool HasLayoutClipRect { get; init; }
+
+    public PortableRect LayoutClipRect { get; init; }
+
+    public object? LayoutClip { get; init; }
+}
+
 /// <summary>Local source visibility, independent of opacity and presentation-source attachment.</summary>
 public enum PortableVisualVisibility
 {

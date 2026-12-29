@@ -43,6 +43,7 @@ public enum LibreWpfRenderBackendKind
     ProGpu = 7,
     ProGpuRust = 8,
     SoftwareHeadless = 9,
+    SkiaGraphite = 10,
 }
 
 /// <summary>

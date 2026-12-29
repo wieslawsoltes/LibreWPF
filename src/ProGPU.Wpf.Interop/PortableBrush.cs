@@ -7,6 +7,14 @@ public interface IPortableBrushSource
     bool TryGetPortableBrush(out PortableBrush brush);
 }
 
+/// <summary>
+/// Zero-allocation fast-path brush source for solid-color brushes.
+/// </summary>
+public interface IPortableSolidColorBrushSource
+{
+    bool TryGetPortableSolidColor(out PortableColor color, out double opacity);
+}
+
 public enum PortableBrushKind
 {
     SolidColor = 0,

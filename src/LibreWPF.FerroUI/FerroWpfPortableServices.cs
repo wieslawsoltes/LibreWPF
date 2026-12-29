@@ -491,6 +491,11 @@ public sealed class FerroGeometryOperationsService : IPortableGeometryOperations
     public PortableRect GetBounds(PortableGeometryOperand geometry, PortableMatrix3x2 worldTransform, bool skipHollows)
     {
         ArgumentNullException.ThrowIfNull(geometry);
+        if (TryComputeExactLinearBounds(geometry, worldTransform, skipHollows, out PortableRect linearBounds))
+        {
+            return linearBounds;
+        }
+
         FerroRenderer? renderer = _provider.TryGetOrCreateRenderer();
         if (renderer is not null && !renderer.IsDisposed)
         {
@@ -503,6 +508,101 @@ public sealed class FerroGeometryOperationsService : IPortableGeometryOperations
         }
 
         return ComputeFallbackBounds(geometry, worldTransform);
+    }
+
+    private static bool TryComputeExactLinearBounds(
+        PortableGeometryOperand geometry,
+        in PortableMatrix3x2 worldTransform,
+        bool skipHollows,
+        out PortableRect bounds)
+    {
+        bounds = PortableRect.Empty;
+        PortableGeometryPath? path = geometry.Path;
+        if (path is null || path.Kind != PortableGeometryPathKind.Path)
+        {
+            return false;
+        }
+
+        PortablePathFigure[] figures = path.Figures;
+        if (figures.Length == 0)
+        {
+            return true;
+        }
+
+        PortableMatrix3x2 tx = MultiplyMatrices(path.Transform, worldTransform);
+        bool hasTx = !tx.IsIdentity;
+        double minX = double.PositiveInfinity;
+        double minY = double.PositiveInfinity;
+        double maxX = double.NegativeInfinity;
+        double maxY = double.NegativeInfinity;
+        bool hasPt = false;
+
+        for (int f = 0; f < figures.Length; f++)
+        {
+            PortablePathFigure fig = figures[f];
+            if (skipHollows && !fig.IsFilled)
+            {
+                continue;
+            }
+
+            PortablePathSegment[] segs = fig.Segments;
+            for (int s = 0; s < segs.Length; s++)
+            {
+                if (segs[s].Kind != PortablePathSegmentKind.Line)
+                {
+                    return false;
+                }
+            }
+
+            AccumulatePoint(fig.StartPoint, in tx, hasTx, ref minX, ref minY, ref maxX, ref maxY, ref hasPt);
+            for (int s = 0; s < segs.Length; s++)
+            {
+                AccumulatePoint(segs[s].Point1, in tx, hasTx, ref minX, ref minY, ref maxX, ref maxY, ref hasPt);
+            }
+        }
+
+        bounds = hasPt ? new PortableRect(minX, minY, maxX - minX, maxY - minY) : PortableRect.Empty;
+        return true;
+    }
+
+    private static void AccumulatePoint(
+        PortablePoint pt,
+        in PortableMatrix3x2 tx,
+        bool hasTx,
+        ref double minX,
+        ref double minY,
+        ref double maxX,
+        ref double maxY,
+        ref bool hasPt)
+    {
+        double x = hasTx ? (pt.X * tx.M11 + pt.Y * tx.M21 + tx.OffsetX) : pt.X;
+        double y = hasTx ? (pt.X * tx.M12 + pt.Y * tx.M22 + tx.OffsetY) : pt.Y;
+        if (!hasPt)
+        {
+            minX = maxX = x;
+            minY = maxY = y;
+            hasPt = true;
+        }
+        else
+        {
+            if (x < minX) minX = x;
+            if (x > maxX) maxX = x;
+            if (y < minY) minY = y;
+            if (y > maxY) maxY = y;
+        }
+    }
+
+    private static PortableMatrix3x2 MultiplyMatrices(in PortableMatrix3x2 a, in PortableMatrix3x2 b)
+    {
+        if (a.IsIdentity) return b;
+        if (b.IsIdentity) return a;
+        return new PortableMatrix3x2(
+            a.M11 * b.M11 + a.M12 * b.M21,
+            a.M11 * b.M12 + a.M12 * b.M22,
+            a.M21 * b.M11 + a.M22 * b.M21,
+            a.M21 * b.M12 + a.M22 * b.M22,
+            a.OffsetX * b.M11 + a.OffsetY * b.M21 + b.OffsetX,
+            a.OffsetX * b.M12 + a.OffsetY * b.M22 + b.OffsetY);
     }
 
     public bool FillContains(PortableGeometryOperand geometry, PortablePoint point, double tolerance, bool relativeTolerance)
@@ -1159,6 +1259,7 @@ public sealed class FerroPopupService : IPortablePopupServiceRegistrar
     private readonly object _gate = new();
     private readonly Dictionary<object, PopupRecord> _popups = new(ReferenceEqualityComparer.Instance);
     private ulong _nextSyntheticPopupId = 0x1000_0000UL;
+    private int _visiblePopupCount;
 
     internal FerroPopupService(FerroWpfBackendProvider provider, FerroDisplayMetricsSource displayMetrics)
     {
@@ -1266,18 +1367,28 @@ public sealed class FerroPopupService : IPortablePopupServiceRegistrar
     public bool TryShowPopup(object presentationSource)
     {
         if (!TryGetRecord(presentationSource, out PopupRecord? record)) return false;
+        bool wasVisible = record.Host.IsVisible;
         if (record.Source?.RootVisual is { } rv)
         {
             record.Host.RootVisual = rv;
         }
         record.Host.Show();
+        if (!wasVisible && record.Host.IsVisible)
+        {
+            Interlocked.Increment(ref _visiblePopupCount);
+        }
         return true;
     }
 
     public bool TryHidePopup(object presentationSource)
     {
         if (!TryGetRecord(presentationSource, out PopupRecord? record)) return false;
+        bool wasVisible = record.Host.IsVisible;
         record.Host.Hide();
+        if (wasVisible && !record.Host.IsVisible)
+        {
+            Interlocked.Decrement(ref _visiblePopupCount);
+        }
         return true;
     }
 
@@ -1373,6 +1484,11 @@ public sealed class FerroPopupService : IPortablePopupServiceRegistrar
 
     internal bool HasAnyDirtyVisiblePopup()
     {
+        if (Volatile.Read(ref _visiblePopupCount) <= 0)
+        {
+            return false;
+        }
+
         lock (_gate)
         {
             foreach (PopupRecord record in _popups.Values)
@@ -1388,6 +1504,11 @@ public sealed class FerroPopupService : IPortablePopupServiceRegistrar
 
     internal void RenderDirtyPopups(double timestampSec)
     {
+        if (Volatile.Read(ref _visiblePopupCount) <= 0)
+        {
+            return;
+        }
+
         PopupRecord[] snapshot;
         lock (_gate)
         {
@@ -1428,6 +1549,10 @@ public sealed class FerroPopupService : IPortablePopupServiceRegistrar
             }
         }
 
+        if (record.Host.IsVisible)
+        {
+            Interlocked.Decrement(ref _visiblePopupCount);
+        }
         record.Host.Dispose();
         return true;
     }
@@ -1440,6 +1565,7 @@ public sealed class FerroPopupService : IPortablePopupServiceRegistrar
             records = _popups.Values.ToArray();
             _popups.Clear();
         }
+        Volatile.Write(ref _visiblePopupCount, 0);
 
         for (int i = 0; i < records.Length; i++)
         {

@@ -270,6 +270,28 @@ public interface ILibreWpfDrawingSink : IDisposable
 
     void DrawGlyphRun(ulong glyphRunHandle, float x, float y, uint rgba8);
 
+    void DrawPositionedGlyphs(
+        ulong fontHandle,
+        float fontSize,
+        float baselineX,
+        float baselineY,
+        uint rgba8,
+        ReadOnlySpan<ushort> glyphIds,
+        ReadOnlySpan<float> advances = default,
+        ReadOnlySpan<float> offsetsXy = default)
+    {
+    }
+
+    void DrawPolyline(
+        ReadOnlySpan<float> xyPoints,
+        uint strokeRgba8,
+        float strokeWidth,
+        LibreWpfLineCap cap = LibreWpfLineCap.Flat,
+        uint join = 0u,
+        bool closed = false)
+    {
+    }
+
     void DrawLinearGradientRectangle(
         float x,
         float y,
@@ -420,6 +442,18 @@ public interface ILibreWpfResourceResolver
     bool TryResolveNativeGlyphRun(PortableNativeGlyphRun glyphRun, out ulong glyphRunHandle)
     {
         glyphRunHandle = 0UL;
+        return false;
+    }
+
+    bool TryResolveFontForGlyphRun(PortableGlyphRun glyphRun, out ulong fontHandle)
+    {
+        fontHandle = 0UL;
+        return false;
+    }
+
+    bool TryResolveFontForNativeGlyphRun(PortableNativeGlyphRun glyphRun, out ulong fontHandle)
+    {
+        fontHandle = 0UL;
         return false;
     }
 }

@@ -16,21 +16,65 @@ public sealed class FerroWpfResourceCache : ILibreWpfResourceResolver, IDisposab
 {
     private readonly FerroRenderer? _renderer;
     private readonly Dictionary<object, CachedBitmap> _bitmaps = new(ReferenceEqualityComparer.Instance);
-    private readonly Dictionary<object, FerroGeometry> _geometries = new(ReferenceEqualityComparer.Instance);
-    private readonly Dictionary<object, FerroGlyphRun> _glyphRuns = new(ReferenceEqualityComparer.Instance);
+    private readonly Dictionary<object, StampedGeometry> _geometries = new(ReferenceEqualityComparer.Instance);
+    private readonly Dictionary<object, StampedGlyphRun> _glyphRuns = new(ReferenceEqualityComparer.Instance);
     private readonly Dictionary<object, FerroFont> _fontsByKey = new(ReferenceEqualityComparer.Instance);
     private readonly Dictionary<(string Uri, uint FaceIndex), FerroFont> _fontsByUri = new();
     private readonly Dictionary<string, FerroFont> _fontsByFamily = new(StringComparer.OrdinalIgnoreCase);
     private readonly List<IDisposable> _pendingRetirements = new();
+    private readonly List<ulong> _retiredHandlesScratch = new(32);
+    private readonly List<object> _evictKeysScratch = new(256);
+    private ulong _frameIndex;
     private bool _disposed;
 
-    public void DrainPendingRetirements()
+    [ThreadStatic]
+    private static List<FerroHostPathVerb>? t_verbsScratch;
+    [ThreadStatic]
+    private static List<float>? t_coordsScratch;
+
+    public void OnFrameCompleted() => _frameIndex++;
+
+    public unsafe void DrainPendingRetirements()
     {
-        if (_pendingRetirements.Count == 0) return;
-        for (int i = 0; i < _pendingRetirements.Count; i++)
+        int count = _pendingRetirements.Count;
+        if (count == 0) return;
+
+        _retiredHandlesScratch.Clear();
+        FerroHostApi* batchApi = null;
+        for (int i = 0; i < count; i++)
         {
-            _pendingRetirements[i].Dispose();
+            IDisposable item = _pendingRetirements[i];
+            if (item is FerroHostHandleBase nativeHandle)
+            {
+                ulong raw = nativeHandle.DetachForBatchRelease();
+                if (raw != FerroHostConstants.HandleNull)
+                {
+                    if (batchApi == null)
+                    {
+                        batchApi = nativeHandle.Api;
+                    }
+                    if (nativeHandle.Api == batchApi)
+                    {
+                        _retiredHandlesScratch.Add(raw);
+                    }
+                    else
+                    {
+                        nativeHandle.Api->ReleaseAny(raw);
+                    }
+                }
+            }
+            else
+            {
+                item.Dispose();
+            }
         }
+
+        if (_retiredHandlesScratch.Count > 0 && batchApi != null)
+        {
+            FerroHostHandleBase.ReleaseBatch(batchApi, System.Runtime.InteropServices.CollectionsMarshal.AsSpan(_retiredHandlesScratch));
+            _retiredHandlesScratch.Clear();
+        }
+
         _pendingRetirements.Clear();
     }
 
@@ -136,9 +180,13 @@ public sealed class FerroWpfResourceCache : ILibreWpfResourceResolver, IDisposab
             return false;
         }
 
-        if (_geometries.TryGetValue(geometryPath, out FerroGeometry? cached) && !cached.IsDisposed)
+        if (_geometries.TryGetValue(geometryPath, out StampedGeometry cached) && !cached.Geometry.IsDisposed)
         {
-            geometryHandle = cached.Handle;
+            if (cached.LastFrame != _frameIndex)
+            {
+                _geometries[geometryPath] = new StampedGeometry(cached.Geometry, _frameIndex);
+            }
+            geometryHandle = cached.Geometry.Handle;
             return true;
         }
 
@@ -148,15 +196,120 @@ public sealed class FerroWpfResourceCache : ILibreWpfResourceResolver, IDisposab
             return false;
         }
 
-        if (_geometries.Count >= 65536)
+        if (_geometries.Count >= 8192)
         {
-            foreach (FerroGeometry g in _geometries.Values) _pendingRetirements.Add(g);
-            _geometries.Clear();
+            EvictColdGeometries();
         }
 
-        _geometries[geometryPath] = created;
+        _geometries[geometryPath] = new StampedGeometry(created, _frameIndex);
         geometryHandle = created.Handle;
         return true;
+    }
+
+    private void EvictColdGeometries()
+    {
+        ulong cutoff = _frameIndex > 4 ? _frameIndex - 4 : 0;
+        _evictKeysScratch.Clear();
+        foreach (KeyValuePair<object, StampedGeometry> kvp in _geometries)
+        {
+            if (kvp.Value.LastFrame < cutoff || kvp.Value.Geometry.IsDisposed)
+            {
+                _evictKeysScratch.Add(kvp.Key);
+            }
+        }
+
+        if (_evictKeysScratch.Count == 0)
+        {
+            foreach (StampedGeometry g in _geometries.Values) _pendingRetirements.Add(g.Geometry);
+            _geometries.Clear();
+            return;
+        }
+
+        for (int i = 0; i < _evictKeysScratch.Count; i++)
+        {
+            if (_geometries.Remove(_evictKeysScratch[i], out StampedGeometry evicted))
+            {
+                _pendingRetirements.Add(evicted.Geometry);
+            }
+        }
+        _evictKeysScratch.Clear();
+    }
+
+    private void EvictColdGlyphRuns()
+    {
+        ulong cutoff = _frameIndex > 4 ? _frameIndex - 4 : 0;
+        _evictKeysScratch.Clear();
+        foreach (KeyValuePair<object, StampedGlyphRun> kvp in _glyphRuns)
+        {
+            if (kvp.Value.LastFrame < cutoff || kvp.Value.GlyphRun.IsDisposed)
+            {
+                _evictKeysScratch.Add(kvp.Key);
+            }
+        }
+
+        if (_evictKeysScratch.Count == 0)
+        {
+            foreach (StampedGlyphRun r in _glyphRuns.Values) _pendingRetirements.Add(r.GlyphRun);
+            _glyphRuns.Clear();
+            return;
+        }
+
+        for (int i = 0; i < _evictKeysScratch.Count; i++)
+        {
+            if (_glyphRuns.Remove(_evictKeysScratch[i], out StampedGlyphRun evicted))
+            {
+                _pendingRetirements.Add(evicted.GlyphRun);
+            }
+        }
+        _evictKeysScratch.Clear();
+    }
+
+    public bool TryResolveFontForGlyphRun(PortableGlyphRun glyphRun, out ulong fontHandle)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        fontHandle = 0UL;
+        if (glyphRun is null || _renderer is null || _renderer.IsDisposed)
+        {
+            return false;
+        }
+
+        FerroFont? font = ResolveFontForGlyphRun(
+            glyphRun.NativeFont,
+            glyphRun.FontUri,
+            glyphRun.FontFamilyNames,
+            glyphRun.IsBold,
+            glyphRun.IsItalic);
+        if (font is null || font.IsDisposed)
+        {
+            return false;
+        }
+
+        fontHandle = font.Handle;
+        return fontHandle != 0UL;
+    }
+
+    public bool TryResolveFontForNativeGlyphRun(PortableNativeGlyphRun glyphRun, out ulong fontHandle)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        fontHandle = 0UL;
+        if (glyphRun is null || _renderer is null || _renderer.IsDisposed)
+        {
+            return false;
+        }
+
+        FerroFont? font = ResolveFontForGlyphRun(
+            glyphRun.NativeFont,
+            glyphRun.FontUri,
+            glyphRun.FontFamilyNames,
+            glyphRun.IsBold,
+            glyphRun.IsItalic);
+        if (font is null || font.IsDisposed)
+        {
+            return false;
+        }
+
+        fontHandle = font.Handle;
+        return fontHandle != 0UL;
     }
 
     public bool TryResolveGlyphRun(PortableGlyphRun glyphRun, out ulong glyphRunHandle)
@@ -181,9 +334,13 @@ public sealed class FerroWpfResourceCache : ILibreWpfResourceResolver, IDisposab
         }
 
         object cacheKey = glyphRun.GlyphIndices;
-        if (_glyphRuns.TryGetValue(cacheKey, out FerroGlyphRun? cached) && !cached.IsDisposed)
+        if (_glyphRuns.TryGetValue(cacheKey, out StampedGlyphRun cached) && !cached.GlyphRun.IsDisposed)
         {
-            glyphRunHandle = cached.Handle;
+            if (cached.LastFrame != _frameIndex)
+            {
+                _glyphRuns[cacheKey] = new StampedGlyphRun(cached.GlyphRun, _frameIndex);
+            }
+            glyphRunHandle = cached.GlyphRun.Handle;
             return true;
         }
 
@@ -275,13 +432,12 @@ public sealed class FerroWpfResourceCache : ILibreWpfResourceResolver, IDisposab
                 originX: 0f,
                 originY: 0f);
 
-            if (_glyphRuns.Count >= 65536)
+            if (_glyphRuns.Count >= 8192)
             {
-                foreach (FerroGlyphRun r in _glyphRuns.Values) _pendingRetirements.Add(r);
-                _glyphRuns.Clear();
+                EvictColdGlyphRuns();
             }
 
-            _glyphRuns[cacheKey] = created;
+            _glyphRuns[cacheKey] = new StampedGlyphRun(created, _frameIndex);
             glyphRunHandle = created.Handle;
             return true;
         }
@@ -307,9 +463,13 @@ public sealed class FerroWpfResourceCache : ILibreWpfResourceResolver, IDisposab
         }
 
         object cacheKey = glyphRun.GlyphIndices;
-        if (_glyphRuns.TryGetValue(cacheKey, out FerroGlyphRun? cached) && !cached.IsDisposed)
+        if (_glyphRuns.TryGetValue(cacheKey, out StampedGlyphRun cached) && !cached.GlyphRun.IsDisposed)
         {
-            glyphRunHandle = cached.Handle;
+            if (cached.LastFrame != _frameIndex)
+            {
+                _glyphRuns[cacheKey] = new StampedGlyphRun(cached.GlyphRun, _frameIndex);
+            }
+            glyphRunHandle = cached.GlyphRun.Handle;
             return true;
         }
 
@@ -371,13 +531,12 @@ public sealed class FerroWpfResourceCache : ILibreWpfResourceResolver, IDisposab
                 originX: baseX,
                 originY: baseY);
 
-            if (_glyphRuns.Count >= 65536)
+            if (_glyphRuns.Count >= 8192)
             {
-                foreach (FerroGlyphRun r in _glyphRuns.Values) _pendingRetirements.Add(r);
-                _glyphRuns.Clear();
+                EvictColdGlyphRuns();
             }
 
-            _glyphRuns[cacheKey] = created;
+            _glyphRuns[cacheKey] = new StampedGlyphRun(created, _frameIndex);
             glyphRunHandle = created.Handle;
             return true;
         }
@@ -500,6 +659,11 @@ public sealed class FerroWpfResourceCache : ILibreWpfResourceResolver, IDisposab
     {
         bytes = null;
         faceIndex = 0u;
+        if (OperatingSystem.IsBrowser())
+        {
+            return false;
+        }
+
         string[] candidates = OperatingSystem.IsMacOS()
             ? [
                 isBold ? "/System/Library/Fonts/Supplemental/Arial Bold.ttf" : "/System/Library/Fonts/Supplemental/Arial.ttf",
@@ -507,16 +671,29 @@ public sealed class FerroWpfResourceCache : ILibreWpfResourceResolver, IDisposab
                 "/System/Library/Fonts/Helvetica.ttc",
                 "/Library/Fonts/Arial.ttf",
               ]
-            : OperatingSystem.IsWindows()
+            : (OperatingSystem.IsIOS() || OperatingSystem.IsMacCatalyst())
                 ? [
-                    isBold ? @"C:\Windows\Fonts\segoeuib.ttf" : @"C:\Windows\Fonts\segoeui.ttf",
-                    isBold ? @"C:\Windows\Fonts\arialbd.ttf" : @"C:\Windows\Fonts\arial.ttf",
+                    "/System/Library/Fonts/Core/SFUI.ttf",
+                    "/System/Library/Fonts/CoreUI/SFUI.ttf",
+                    "/System/Library/Fonts/Core/HelveticaNeue.ttc",
+                    "/System/Library/Fonts/Core/Helvetica.ttc",
                   ]
-                : [
-                    isBold ? "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf" : "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
-                    "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
-                    "/usr/share/fonts/TTF/DejaVuSans.ttf",
-                  ];
+                : OperatingSystem.IsAndroid()
+                    ? [
+                        isBold ? "/system/fonts/Roboto-Bold.ttf" : "/system/fonts/Roboto-Regular.ttf",
+                        "/system/fonts/NotoSans-Regular.ttf",
+                        "/system/fonts/DroidSans.ttf",
+                      ]
+                    : OperatingSystem.IsWindows()
+                        ? [
+                            isBold ? @"C:\Windows\Fonts\segoeuib.ttf" : @"C:\Windows\Fonts\segoeui.ttf",
+                            isBold ? @"C:\Windows\Fonts\arialbd.ttf" : @"C:\Windows\Fonts\arial.ttf",
+                          ]
+                        : [
+                            isBold ? "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf" : "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+                            "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
+                            "/usr/share/fonts/TTF/DejaVuSans.ttf",
+                          ];
 
         _ = families;
         _ = isItalic;
@@ -959,8 +1136,10 @@ public sealed class FerroWpfResourceCache : ILibreWpfResourceResolver, IDisposab
             : path.Transform;
         bool hasTransform = !transform.IsIdentity;
 
-        var verbs = new List<FerroHostPathVerb>(path.Figures.Length * 4);
-        var coords = new List<float>(path.Figures.Length * 8);
+        List<FerroHostPathVerb> verbs = t_verbsScratch ??= new List<FerroHostPathVerb>(64);
+        List<float> coords = t_coordsScratch ??= new List<float>(128);
+        verbs.Clear();
+        coords.Clear();
 
         for (int f = 0; f < path.Figures.Length; f++)
         {
@@ -1070,15 +1249,15 @@ public sealed class FerroWpfResourceCache : ILibreWpfResourceResolver, IDisposab
         }
         _bitmaps.Clear();
 
-        foreach (FerroGeometry geom in _geometries.Values)
+        foreach (StampedGeometry geom in _geometries.Values)
         {
-            geom.Dispose();
+            geom.Geometry.Dispose();
         }
         _geometries.Clear();
 
-        foreach (FerroGlyphRun run in _glyphRuns.Values)
+        foreach (StampedGlyphRun run in _glyphRuns.Values)
         {
-            run.Dispose();
+            run.GlyphRun.Dispose();
         }
         _glyphRuns.Clear();
 
@@ -1100,6 +1279,10 @@ public sealed class FerroWpfResourceCache : ILibreWpfResourceResolver, IDisposab
         }
         _fontsByFamily.Clear();
     }
+
+    private readonly record struct StampedGeometry(FerroGeometry Geometry, ulong LastFrame);
+
+    private readonly record struct StampedGlyphRun(FerroGlyphRun GlyphRun, ulong LastFrame);
 
     private sealed class CachedBitmap(FerroBitmap bitmap, uint width, uint height)
     {

@@ -5049,6 +5049,79 @@ namespace System.Windows
             return true;
         }
 
+        internal override bool TryGetPortableVisualFastStateCore(out PortableVisualFastState state)
+        {
+            Vector offset = VisualOffset;
+            Rect? scrollableAreaClip = VisualScrollableAreaClip;
+            Size renderSize = RenderSize;
+            bool clipToBounds = ClipToBounds;
+            bool hasLayoutClipRect = false;
+            PortableRect layoutClipRect = PortableRect.Empty;
+            Geometry layoutClip = null;
+
+            if (IsMeasureValid && IsArrangeValid)
+            {
+                if (!NeedsClipBounds && !clipToBounds)
+                {
+                    // Common case: unclipped FrameworkElement without NeedsClipBounds or ClipToBounds.
+                    // Custom overrides (e.g. ScrollContentPresenter) still override GetLayoutClip;
+                    // only check when ClipToBounds or NeedsClipBounds is active or when a custom override exists.
+                    if (this is Controls.ScrollContentPresenter)
+                    {
+                        layoutClip = GetLayoutClip(PreviousArrangeRect.Size);
+                    }
+                }
+                else if (clipToBounds
+                    && !NeedsClipBounds
+                    && LayoutTransformDataField.GetValue(this) == null
+                    && FlowDirection == FlowDirection.LeftToRight
+                    && !UseLayoutRounding
+                    && double.IsPositiveInfinity(MaxWidth)
+                    && double.IsPositiveInfinity(MaxHeight)
+                    && !(this is Controls.ScrollContentPresenter))
+                {
+                    // Zero-allocation axis-aligned clip rect matching FrameworkElement.GetLayoutClip!
+                    hasLayoutClipRect = true;
+                    layoutClipRect = new PortableRect(0.0, 0.0, renderSize.Width, renderSize.Height);
+                }
+                else
+                {
+                    layoutClip = GetLayoutClip(PreviousArrangeRect.Size);
+                }
+            }
+
+            state = new PortableVisualFastState
+            {
+                Visibility = Visibility switch
+                {
+                    Visibility.Hidden => PortableVisualVisibility.Hidden,
+                    Visibility.Collapsed => PortableVisualVisibility.Collapsed,
+                    _ => PortableVisualVisibility.Visible
+                },
+                Offset = new PortablePoint(offset.X, offset.Y),
+                Transform = VisualTransform,
+                Clip = VisualClip,
+                HasScrollableAreaClip = scrollableAreaClip.HasValue,
+                ScrollableAreaClip = scrollableAreaClip.HasValue
+                    ? new PortableRect(
+                        scrollableAreaClip.Value.X,
+                        scrollableAreaClip.Value.Y,
+                        scrollableAreaClip.Value.Width,
+                        scrollableAreaClip.Value.Height)
+                    : PortableRect.Empty,
+                Opacity = VisualOpacity,
+                Effect = VisualEffectInternal,
+                BitmapEffect = VisualBitmapEffectInternal,
+                HasRenderSize = true,
+                RenderSize = new PortableSize(renderSize.Width, renderSize.Height),
+                ClipToBounds = clipToBounds,
+                HasLayoutClipRect = hasLayoutClipRect,
+                LayoutClipRect = layoutClipRect,
+                LayoutClip = layoutClip,
+            };
+            return true;
+        }
+
         /// <summary>
         /// Measurement override. Implement your size-to-content logic here.
         /// </summary>

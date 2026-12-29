@@ -12,6 +12,16 @@ namespace LibreWPF.FerroUI;
 internal sealed class FerroSfntTextShaper
 {
     private readonly ConditionalWeakTable<PortableTextFont, ParsedSfntFace> _faceCache = new();
+    private readonly Dictionary<SimpleShapingKey, FerroShapedParagraph> _simpleCache = new();
+    private readonly object _simpleCacheGate = new();
+
+    private readonly record struct SimpleShapingKey(
+        PortableTextFont? Font,
+        string Text,
+        int FontSizeBits,
+        int MaxWidthBits,
+        int LineHeightBits,
+        byte Flags);
 
     public IPortableTextParagraph Format(in PortableTextParagraphRequest request)
         => FormatCore(in request, default, default, isInline: false);
@@ -32,6 +42,43 @@ internal sealed class FerroSfntTextShaper
         float defaultEm = float.IsFinite(request.FontSize) && request.FontSize > 0f ? request.FontSize : 12f;
         float maxWidth = float.IsFinite(request.MaximumWidth) && request.MaximumWidth > 0f ? request.MaximumWidth : float.PositiveInfinity;
         sbyte bidi = request.RightToLeft ? (sbyte)1 : (sbyte)0;
+        ReadOnlySpan<PortableTextStyle> styles = request.Styles.Span;
+
+        // Fast bounded LRU-like cache for common single-style non-inline labels/cells.
+        bool canCacheSimple = !isInline &&
+                              styles.IsEmpty &&
+                              styleMetrics.IsEmpty &&
+                              inlineObjects.IsEmpty &&
+                              text.Length <= 128 &&
+                              request.IncrementalTab <= 0f;
+        SimpleShapingKey simpleKey = default;
+        if (canCacheSimple &&
+            System.Runtime.InteropServices.MemoryMarshal.TryGetString(request.Text, out string? textStr, out int strStart, out int strLen) &&
+            textStr is not null && strStart == 0 && strLen == textStr.Length)
+        {
+            byte flags = (byte)((request.RightToLeft ? 1 : 0) |
+                                ((int)request.Alignment << 1) |
+                                ((int)request.Wrapping << 3) |
+                                (request.MeasureIntrinsicWidths ? 32 : 0));
+            simpleKey = new SimpleShapingKey(
+                request.Font,
+                textStr,
+                BitConverter.SingleToInt32Bits(defaultEm),
+                BitConverter.SingleToInt32Bits(maxWidth),
+                BitConverter.SingleToInt32Bits(float.IsFinite(request.LineHeight) && request.LineHeight > 0f ? request.LineHeight : 0f),
+                flags);
+            lock (_simpleCacheGate)
+            {
+                if (_simpleCache.TryGetValue(simpleKey, out FerroShapedParagraph? cachedPara))
+                {
+                    return cachedPara;
+                }
+            }
+        }
+        else
+        {
+            canCacheSimple = false;
+        }
 
         var fontList = new List<PortableTextFont>(4);
         var fontIndexMap = new Dictionary<PortableTextFont, uint>(ReferenceEqualityComparer.Instance);
@@ -49,7 +96,6 @@ internal sealed class FerroSfntTextShaper
         }
 
         RegisterFont(request.Font);
-        ReadOnlySpan<PortableTextStyle> styles = request.Styles.Span;
         for (int s = 0; s < styles.Length; s++)
         {
             RegisterFont(styles[s].Font);
@@ -67,6 +113,11 @@ internal sealed class FerroSfntTextShaper
         }
 
         // Step 1: Shape each scalar / UTF-16 cluster into raw glyphs with real SFNT glyph IDs & advances.
+        ParsedSfntFace? defaultFace = parsedFaces.Count > 0 ? parsedFaces[0] : null;
+        float defaultAtomAscent = ComputeAscent(defaultFace, defaultEm);
+        float defaultAtomDescent = ComputeDescent(defaultFace, defaultEm);
+        float defaultAtomLineHeight = ComputeLineHeight(defaultFace, defaultEm, defaultAtomAscent + defaultAtomDescent);
+
         var rawGlyphs = new List<ShapedAtom>(Math.Max(text.Length, 1));
         int pos = 0;
         int styleCursor = 0;
@@ -117,14 +168,28 @@ internal sealed class FerroSfntTextShaper
                 }
             }
 
-            ParsedSfntFace? face = fontIdx < (uint)parsedFaces.Count ? parsedFaces[(int)fontIdx] : null;
-            float ascent = (activeStyleIdx >= 0 && activeStyleIdx < styleMetrics.Length)
-                ? styleMetrics[activeStyleIdx].Ascent
-                : ComputeAscent(face, emSize);
-            float descent = (activeStyleIdx >= 0 && activeStyleIdx < styleMetrics.Length)
-                ? styleMetrics[activeStyleIdx].Descent
-                : ComputeDescent(face, emSize);
-            float atomLineHeight = ComputeLineHeight(face, emSize, ascent + descent);
+            ParsedSfntFace? face;
+            float ascent;
+            float descent;
+            float atomLineHeight;
+            if (activeStyleIdx < 0)
+            {
+                face = defaultFace;
+                ascent = defaultAtomAscent;
+                descent = defaultAtomDescent;
+                atomLineHeight = defaultAtomLineHeight;
+            }
+            else
+            {
+                face = fontIdx < (uint)parsedFaces.Count ? parsedFaces[(int)fontIdx] : null;
+                ascent = activeStyleIdx < styleMetrics.Length
+                    ? styleMetrics[activeStyleIdx].Ascent
+                    : ComputeAscent(face, emSize);
+                descent = activeStyleIdx < styleMetrics.Length
+                    ? styleMetrics[activeStyleIdx].Descent
+                    : ComputeDescent(face, emSize);
+                atomLineHeight = ComputeLineHeight(face, emSize, ascent + descent);
+            }
 
             if (codePoint == 0xFFFC && inlineByPos is not null && inlineByPos.TryGetValue(clusterStart, out PortableTextInlineObject inlineObj))
             {
@@ -239,7 +304,7 @@ internal sealed class FerroSfntTextShaper
             ? request.LineHeight
             : 0f;
 
-        return LayoutAtoms(
+        FerroShapedParagraph result = LayoutAtoms(
             rawGlyphs.ToArray(),
             startAtomIndex: 0,
             fallbackInputStart: 0,
@@ -253,6 +318,20 @@ internal sealed class FerroSfntTextShaper
             explicitLineHeight,
             intrinsicWidths,
             isInline);
+
+        if (canCacheSimple)
+        {
+            lock (_simpleCacheGate)
+            {
+                if (_simpleCache.Count >= 1024)
+                {
+                    _simpleCache.Clear();
+                }
+                _simpleCache[simpleKey] = result;
+            }
+        }
+
+        return result;
     }
 
     private static FerroShapedParagraph LayoutAtoms(
@@ -553,6 +632,8 @@ internal sealed class FerroSfntTextShaper
         private readonly ushort _lastAdvance;
         private readonly CmapFormat4? _cmap4;
         private readonly CmapFormat12? _cmap12;
+        private readonly uint[] _asciiGlyphIds;
+        private readonly float _invUnitsPerEm;
 
         public ushort UnitsPerEm { get; }
         public short Ascender { get; }
@@ -570,6 +651,7 @@ internal sealed class FerroSfntTextShaper
             CmapFormat12? cmap12)
         {
             UnitsPerEm = unitsPerEm > 0 ? unitsPerEm : (ushort)1000;
+            _invUnitsPerEm = 1.0f / UnitsPerEm;
             Ascender = ascender;
             Descender = descender;
             LineGap = lineGap;
@@ -577,10 +659,23 @@ internal sealed class FerroSfntTextShaper
             _lastAdvance = lastAdvance;
             _cmap4 = cmap4;
             _cmap12 = cmap12;
+            _asciiGlyphIds = new uint[128];
+            for (int c = 0; c < 128; c++)
+            {
+                uint gid = 0u;
+                if (cmap12 is not null) gid = cmap12.Lookup(c);
+                if (gid == 0u && cmap4 is not null) gid = cmap4.Lookup((ushort)c);
+                _asciiGlyphIds[c] = gid;
+            }
         }
 
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public uint MapCodePoint(int codePoint)
         {
+            if ((uint)codePoint < 128u)
+            {
+                return _asciiGlyphIds[codePoint];
+            }
             if (_cmap12 is not null)
             {
                 uint gid = _cmap12.Lookup(codePoint);
@@ -593,12 +688,13 @@ internal sealed class FerroSfntTextShaper
             return 0u;
         }
 
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public float GetAdvance(uint glyphId, float emSize)
         {
             ushort advUnits = glyphId < (uint)_advanceWidths.Length
                 ? _advanceWidths[glyphId]
                 : _lastAdvance;
-            return emSize * advUnits / UnitsPerEm;
+            return emSize * advUnits * _invUnitsPerEm;
         }
 
         public static ParsedSfntFace Parse(ReadOnlySpan<byte> data, uint faceIndex, ushort hintUpm)

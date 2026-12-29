@@ -209,6 +209,10 @@ public sealed class LibreWpfHostOptions
         {
             case "auto": kind = LibreWpfRenderBackendKind.Auto; return true;
             case "skia": kind = LibreWpfRenderBackendKind.Skia; return true;
+            case "skiagraphite":
+            case "skia-graphite":
+            case "skia_graphite":
+            case "graphite": kind = LibreWpfRenderBackendKind.SkiaGraphite; return true;
             case "vellocpu":
             case "vello-cpu":
             case "vello_cpu": kind = LibreWpfRenderBackendKind.VelloCpu; return true;

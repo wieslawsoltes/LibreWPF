@@ -13,7 +13,7 @@ namespace System.Windows.Media
     /// The SolidColorBrush is the simplest of the Brushes.  It can be used to 
     /// fill an area with a solid color, which can be animate.
     /// </summary>
-    public sealed partial class SolidColorBrush : Brush, IPortableBrushSource
+    public sealed partial class SolidColorBrush : Brush, IPortableBrushSource, IPortableSolidColorBrushSource
     {
         #region Constructors
         
@@ -41,6 +41,14 @@ namespace System.Windows.Media
             brush = PortableBrush.SolidColor(
                 new PortableColor(color.A, color.R, color.G, color.B),
                 Opacity);
+            return true;
+        }
+
+        bool IPortableSolidColorBrushSource.TryGetPortableSolidColor(out PortableColor color, out double opacity)
+        {
+            Color c = Color;
+            color = new PortableColor(c.A, c.R, c.G, c.B);
+            opacity = Opacity;
             return true;
         }
 

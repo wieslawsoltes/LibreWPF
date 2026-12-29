@@ -1,3 +1,6 @@
+// Licensed to the .NET Foundation under one or more agreements.
+// The .NET Foundation licenses this file to you under the MIT license.
+
 using System;
 using System.Buffers;
 using System.Buffers.Binary;
@@ -26,7 +29,7 @@ public sealed class FerroSceneWriter : IDisposable
     public FerroSceneWriter(int initialCapacity = DefaultInitialCapacity)
     {
         int cap = Math.Max(initialCapacity, HeaderSize * 4);
-        _buffer = ArrayPool<byte>.Shared.Rent(cap);
+        _buffer = GC.AllocateUninitializedArray<byte>(cap, pinned: true);
         _position = HeaderSize;
         _opCount = 0;
     }
@@ -55,6 +58,37 @@ public sealed class FerroSceneWriter : IDisposable
         ObjectDisposedException.ThrowIf(_disposed, this);
         StampHeader();
         return _buffer.AsSpan(0, _position);
+    }
+
+    /// <summary>
+    /// Returns the encoded command payload bytes without the 16-byte <c>'FHS1'</c> header,
+    /// enabling zero-allocation draw-list deduplication and raw command splicing.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public ReadOnlySpan<byte> GetBodySpan()
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        return _position > HeaderSize
+            ? _buffer.AsSpan(HeaderSize, _position - HeaderSize)
+            : ReadOnlySpan<byte>.Empty;
+    }
+
+    /// <summary>
+    /// Appends pre-framed 4-byte-aligned command bytes from another <see cref="FerroSceneWriter"/> body
+    /// directly into this ring buffer in a single contiguous copy.
+    /// </summary>
+    public void AppendRawCommands(ReadOnlySpan<byte> rawBodyBytes, uint commandCount)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        if (rawBodyBytes.IsEmpty || commandCount == 0u)
+        {
+            return;
+        }
+
+        EnsureCapacity(rawBodyBytes.Length);
+        rawBodyBytes.CopyTo(_buffer.AsSpan(_position, rawBodyBytes.Length));
+        _position += rawBodyBytes.Length;
+        _opCount = checked(_opCount + commandCount);
     }
 
     /// <summary>
@@ -94,15 +128,14 @@ public sealed class FerroSceneWriter : IDisposable
 
         StampHeader();
         int totalBytes = _position;
-        FerroHostStatus status;
-        fixed (byte* ptr = _buffer)
-        {
-            status = (FerroHostStatus)api->CompositorSubmitRing(
-                compositorHandle,
-                targetHandle,
-                ptr,
-                (uint)totalBytes);
-        }
+        byte[] buf = _buffer;
+        byte* ptr = (byte*)Unsafe.AsPointer(ref MemoryMarshal.GetArrayDataReference(buf));
+        FerroHostStatus status = (FerroHostStatus)api->CompositorSubmitRing(
+            compositorHandle,
+            targetHandle,
+            ptr,
+            (uint)totalBytes);
+        GC.KeepAlive(buf);
 
         if (status == FerroHostStatus.Ok)
         {
@@ -110,6 +143,93 @@ public sealed class FerroSceneWriter : IDisposable
             _opCount = 0;
         }
         return status;
+    }
+
+    /// <summary>
+    /// Submits all encoded commands and renders the frame in a single C-ABI call (slot 62),
+    /// falling back seamlessly to <c>compositor_submit_ring</c> + <c>compositor_render_frame</c>.
+    /// </summary>
+    public unsafe FerroHostFrameStats FlushAndRender(FerroCompositor compositor, FerroRenderTarget target, double timestampSec)
+    {
+        ArgumentNullException.ThrowIfNull(compositor);
+        ArgumentNullException.ThrowIfNull(target);
+        ObjectDisposedException.ThrowIf(_disposed, this);
+
+        FerroHostApi* api = compositor.Api;
+        FerroHostStatus status = FlushAndRender(api, compositor.Handle, target.Handle, timestampSec, out FerroHostFrameStats stats);
+        FerroHostLibraryLoader.ThrowIfFailed(status, api, "compositor_submit_and_render_ring");
+        return stats;
+    }
+
+    /// <summary>
+    /// Low-level zero-overhead fused submit + render directly through a <see cref="FerroHostApi"/> pointer.
+    /// </summary>
+    public unsafe FerroHostStatus FlushAndRender(
+        FerroHostApi* api,
+        ulong compositorHandle,
+        ulong targetHandle,
+        double timestampSec,
+        out FerroHostFrameStats stats)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        stats = default;
+        if (api == null)
+        {
+            return FerroHostStatus.InvalidArg;
+        }
+
+        int totalBytes = 0;
+        byte[] buf = _buffer;
+        byte* ringPtr = null;
+        if (_opCount > 0)
+        {
+            StampHeader();
+            totalBytes = _position;
+            ringPtr = (byte*)Unsafe.AsPointer(ref MemoryMarshal.GetArrayDataReference(buf));
+        }
+
+        FerroHostStatus status;
+        if (FerroHostLibraryLoader.HasSlot(api, 62) && api->CompositorSubmitAndRenderRing != null)
+        {
+            fixed (FerroHostFrameStats* statsPtr = &stats)
+            {
+                status = (FerroHostStatus)api->CompositorSubmitAndRenderRing(
+                    compositorHandle,
+                    targetHandle,
+                    ringPtr,
+                    (uint)totalBytes,
+                    timestampSec,
+                    statsPtr);
+            }
+            GC.KeepAlive(buf);
+            if (status == FerroHostStatus.Ok)
+            {
+                _position = HeaderSize;
+                _opCount = 0;
+            }
+            return status;
+        }
+
+        if (_opCount > 0)
+        {
+            status = (FerroHostStatus)api->CompositorSubmitRing(
+                compositorHandle,
+                targetHandle,
+                ringPtr,
+                (uint)totalBytes);
+            GC.KeepAlive(buf);
+            if (status != FerroHostStatus.Ok)
+            {
+                return status;
+            }
+            _position = HeaderSize;
+            _opCount = 0;
+        }
+
+        fixed (FerroHostFrameStats* statsPtr = &stats)
+        {
+            return (FerroHostStatus)api->CompositorRenderFrame(compositorHandle, targetHandle, timestampSec, statsPtr);
+        }
     }
 
     public void Dispose()
@@ -120,12 +240,7 @@ public sealed class FerroSceneWriter : IDisposable
         }
 
         _disposed = true;
-        byte[] buf = _buffer;
         _buffer = Array.Empty<byte>();
-        if (buf.Length > 0)
-        {
-            ArrayPool<byte>.Shared.Return(buf);
-        }
     }
 
     // ========================================================================
@@ -667,6 +782,167 @@ public sealed class FerroSceneWriter : IDisposable
         }
     }
 
+    /// <summary>
+    /// Reserves contiguous in-place space for <paramref name="count"/> 120-byte <see cref="FerroHostUiQuad"/>
+    /// primitives inside the ring buffer, allowing callers to fill quads directly with zero extra copies.
+    /// </summary>
+    public Span<FerroHostUiQuad> ReserveUiQuads(int count)
+    {
+        if (count <= 0)
+        {
+            return Span<FerroHostUiQuad>.Empty;
+        }
+
+        int rawBytes = checked(count * Unsafe.SizeOf<FerroHostUiQuad>());
+        int payloadLen = checked(4 + rawBytes);
+        int p = BeginVariableCommand(FerroHostSceneOp.DrawUiQuads, payloadLen, out _);
+        WriteU32(p, (uint)count);
+        return MemoryMarshal.Cast<byte, FerroHostUiQuad>(_buffer.AsSpan(p + 4, rawBytes));
+    }
+
+    /// <summary>
+    /// Encodes an inline positioned glyph run (<see cref="FerroHostSceneOp.DrawPositionedGlyphs"/>) directly
+    /// into the command ring, avoiding per-frame native handle creation and destruction overhead.
+    /// </summary>
+    public void DrawPositionedGlyphs(
+        ulong fontHandle,
+        float fontSize,
+        float baselineX,
+        float baselineY,
+        uint rgba8,
+        ReadOnlySpan<ushort> glyphIds,
+        ReadOnlySpan<float> advances = default,
+        ReadOnlySpan<float> offsetsXy = default)
+    {
+        if (glyphIds.IsEmpty || fontHandle == FerroHostConstants.HandleNull)
+        {
+            return;
+        }
+
+        int count = glyphIds.Length;
+        bool hasAdvances = !advances.IsEmpty;
+        bool hasOffsets = !offsetsXy.IsEmpty;
+        if (hasAdvances && advances.Length < count)
+        {
+            throw new ArgumentException("advances length must be >= glyphIds length.", nameof(advances));
+        }
+        if (hasOffsets && offsetsXy.Length < count * 2)
+        {
+            throw new ArgumentException("offsetsXy length must be >= glyphIds.Length * 2.", nameof(offsetsXy));
+        }
+
+        uint flags = (hasAdvances ? 1u : 0u) | (hasOffsets ? 2u : 0u);
+        int glyphBytes = checked(count * 2);
+        int glyphPaddedBytes = (glyphBytes + 3) & ~3;
+        int advBytes = hasAdvances ? checked(count * 4) : 0;
+        int offBytes = hasOffsets ? checked(count * 8) : 0;
+        int payloadLen = checked(32 + glyphPaddedBytes + advBytes + offBytes);
+        int p = BeginVariableCommand(FerroHostSceneOp.DrawPositionedGlyphs, payloadLen, out _);
+
+        WriteU64(p, fontHandle);
+        WriteF32(p + 8, fontSize);
+        WriteF32(p + 12, baselineX);
+        WriteF32(p + 16, baselineY);
+        WriteU32(p + 20, rgba8);
+        WriteU32(p + 24, (uint)count);
+        WriteU32(p + 28, flags);
+
+        int cursor = p + 32;
+        if (BitConverter.IsLittleEndian)
+        {
+            MemoryMarshal.AsBytes(glyphIds).CopyTo(_buffer.AsSpan(cursor, glyphBytes));
+        }
+        else
+        {
+            for (int i = 0; i < count; i++)
+            {
+                BinaryPrimitives.WriteUInt16LittleEndian(_buffer.AsSpan(cursor + i * 2, 2), glyphIds[i]);
+            }
+        }
+        cursor += glyphBytes;
+        if (glyphPaddedBytes > glyphBytes)
+        {
+            _buffer.AsSpan(cursor, glyphPaddedBytes - glyphBytes).Clear();
+            cursor += glyphPaddedBytes - glyphBytes;
+        }
+        if (hasAdvances)
+        {
+            ReadOnlySpan<float> advSlice = advances[..count];
+            if (BitConverter.IsLittleEndian)
+            {
+                MemoryMarshal.AsBytes(advSlice).CopyTo(_buffer.AsSpan(cursor, advBytes));
+            }
+            else
+            {
+                for (int i = 0; i < count; i++)
+                {
+                    WriteF32(cursor + i * 4, advSlice[i]);
+                }
+            }
+            cursor += advBytes;
+        }
+        if (hasOffsets)
+        {
+            ReadOnlySpan<float> offSlice = offsetsXy[..(count * 2)];
+            if (BitConverter.IsLittleEndian)
+            {
+                MemoryMarshal.AsBytes(offSlice).CopyTo(_buffer.AsSpan(cursor, offBytes));
+            }
+            else
+            {
+                for (int i = 0; i < count * 2; i++)
+                {
+                    WriteF32(cursor + i * 4, offSlice[i]);
+                }
+            }
+        }
+    }
+
+    /// <summary>
+    /// Encodes an inline polyline or closed polygon (<see cref="FerroHostSceneOp.DrawPolyline"/>)
+    /// directly into the command ring without creating a retained native geometry handle.
+    /// </summary>
+    public void DrawPolyline(
+        ReadOnlySpan<float> pointsXy,
+        uint strokeRgba8,
+        float strokeWidth,
+        FerroHostLineCap cap = FerroHostLineCap.Flat,
+        FerroHostLineJoin join = FerroHostLineJoin.Miter,
+        bool closed = false)
+    {
+        int pointCount = pointsXy.Length / 2;
+        if (pointCount < 2 || strokeRgba8 == 0u || strokeWidth <= 0f)
+        {
+            return;
+        }
+
+        int coordCount = pointCount * 2;
+        int coordBytes = checked(coordCount * 4);
+        int payloadLen = checked(16 + coordBytes);
+        int p = BeginVariableCommand(FerroHostSceneOp.DrawPolyline, payloadLen, out _);
+
+        uint flags = ((uint)cap & 3u) | (((uint)join & 3u) << 2) | (closed ? 16u : 0u);
+        WriteU32(p, strokeRgba8);
+        WriteF32(p + 4, strokeWidth);
+        WriteU32(p + 8, flags);
+        WriteU32(p + 12, (uint)pointCount);
+
+        ReadOnlySpan<float> coords = pointsXy[..coordCount];
+        if (BitConverter.IsLittleEndian)
+        {
+            MemoryMarshal.AsBytes(coords).CopyTo(_buffer.AsSpan(p + 16, coordBytes));
+        }
+        else
+        {
+            int cursor = p + 16;
+            for (int i = 0; i < coordCount; i++)
+            {
+                WriteF32(cursor, coords[i]);
+                cursor += 4;
+            }
+        }
+    }
+
     public void DrawRadialGradientRect(
         float x,
         float y,
@@ -1065,33 +1341,76 @@ public sealed class FerroSceneWriter : IDisposable
         int capped = (int)Math.Min(newSize, Array.MaxLength);
         if (capped < required)
         {
-            throw new OutOfMemoryException($"Requested scene ring size {required} exceeds Array.MaxLength.");
+            throw new InvalidOperationException($"Requested scene ring size {required} exceeds Array.MaxLength.");
         }
 
-        byte[] next = ArrayPool<byte>.Shared.Rent(capped);
+        byte[] next = GC.AllocateUninitializedArray<byte>(capped, pinned: true);
         Buffer.BlockCopy(_buffer, 0, next, 0, _position);
-        byte[] old = _buffer;
         _buffer = next;
-        ArrayPool<byte>.Shared.Return(old);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private void WriteU32(int offset, uint value)
-        => BinaryPrimitives.WriteUInt32LittleEndian(_buffer.AsSpan(offset, 4), value);
+    {
+        if (BitConverter.IsLittleEndian)
+        {
+            Unsafe.WriteUnaligned(ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_buffer), offset), value);
+        }
+        else
+        {
+            BinaryPrimitives.WriteUInt32LittleEndian(_buffer.AsSpan(offset, 4), value);
+        }
+    }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private void WriteI32(int offset, int value)
-        => BinaryPrimitives.WriteInt32LittleEndian(_buffer.AsSpan(offset, 4), value);
+    {
+        if (BitConverter.IsLittleEndian)
+        {
+            Unsafe.WriteUnaligned(ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_buffer), offset), value);
+        }
+        else
+        {
+            BinaryPrimitives.WriteInt32LittleEndian(_buffer.AsSpan(offset, 4), value);
+        }
+    }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private void WriteU64(int offset, ulong value)
-        => BinaryPrimitives.WriteUInt64LittleEndian(_buffer.AsSpan(offset, 8), value);
+    {
+        if (BitConverter.IsLittleEndian)
+        {
+            Unsafe.WriteUnaligned(ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_buffer), offset), value);
+        }
+        else
+        {
+            BinaryPrimitives.WriteUInt64LittleEndian(_buffer.AsSpan(offset, 8), value);
+        }
+    }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private void WriteF32(int offset, float value)
-        => BinaryPrimitives.WriteSingleLittleEndian(_buffer.AsSpan(offset, 4), value);
+    {
+        if (BitConverter.IsLittleEndian)
+        {
+            Unsafe.WriteUnaligned(ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_buffer), offset), value);
+        }
+        else
+        {
+            BinaryPrimitives.WriteSingleLittleEndian(_buffer.AsSpan(offset, 4), value);
+        }
+    }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private void WriteF64(int offset, double value)
-        => BinaryPrimitives.WriteDoubleLittleEndian(_buffer.AsSpan(offset, 8), value);
+    {
+        if (BitConverter.IsLittleEndian)
+        {
+            Unsafe.WriteUnaligned(ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_buffer), offset), value);
+        }
+        else
+        {
+            BinaryPrimitives.WriteDoubleLittleEndian(_buffer.AsSpan(offset, 8), value);
+        }
+    }
 }

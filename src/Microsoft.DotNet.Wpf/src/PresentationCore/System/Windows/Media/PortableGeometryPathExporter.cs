@@ -12,7 +12,98 @@ namespace System.Windows.Media
         internal static PortableGeometryPath FromGeometry(Geometry geometry)
         {
             PathGeometry pathGeometry = geometry.GetAsPathGeometry();
+            if (TryComputeFastPathBounds(pathGeometry, out Rect fastBounds))
+            {
+                return FromPathGeometry(pathGeometry, fastBounds);
+            }
+
             return FromPathGeometry(pathGeometry, geometry.Bounds);
+        }
+
+        private static bool TryComputeFastPathBounds(PathGeometry pathGeometry, out Rect bounds)
+        {
+            PathFigureCollection figures = pathGeometry.Figures;
+            if (figures == null || figures.Count == 0)
+            {
+                bounds = Rect.Empty;
+                return true;
+            }
+
+            Matrix matrix = pathGeometry.Transform != null && !pathGeometry.Transform.IsIdentity
+                ? pathGeometry.Transform.Value
+                : Matrix.Identity;
+            bool hasMatrix = !matrix.IsIdentity;
+
+            double minX = double.PositiveInfinity;
+            double minY = double.PositiveInfinity;
+            double maxX = double.NegativeInfinity;
+            double maxY = double.NegativeInfinity;
+            bool hasPoint = false;
+
+            for (int f = 0; f < figures.Count; f++)
+            {
+                PathFigure fig = figures[f];
+                IncludePoint(fig.StartPoint, matrix, hasMatrix, ref minX, ref minY, ref maxX, ref maxY, ref hasPoint);
+
+                PathSegmentCollection segments = fig.Segments;
+                if (segments == null)
+                {
+                    continue;
+                }
+
+                for (int s = 0; s < segments.Count; s++)
+                {
+                    switch (segments[s])
+                    {
+                        case LineSegment line:
+                            IncludePoint(line.Point, matrix, hasMatrix, ref minX, ref minY, ref maxX, ref maxY, ref hasPoint);
+                            break;
+                        case PolyLineSegment polyLine:
+                            PointCollection pts = polyLine.Points;
+                            if (pts != null)
+                            {
+                                for (int p = 0; p < pts.Count; p++)
+                                {
+                                    IncludePoint(pts[p], matrix, hasMatrix, ref minX, ref minY, ref maxX, ref maxY, ref hasPoint);
+                                }
+                            }
+                            break;
+                        default:
+                            bounds = Rect.Empty;
+                            return false;
+                    }
+                }
+            }
+
+            bounds = hasPoint ? new Rect(minX, minY, maxX - minX, maxY - minY) : Rect.Empty;
+            return true;
+        }
+
+        private static void IncludePoint(
+            Point pt,
+            Matrix matrix,
+            bool hasMatrix,
+            ref double minX,
+            ref double minY,
+            ref double maxX,
+            ref double maxY,
+            ref bool hasPoint)
+        {
+            double x = hasMatrix ? (pt.X * matrix.M11 + pt.Y * matrix.M21 + matrix.OffsetX) : pt.X;
+            double y = hasMatrix ? (pt.X * matrix.M12 + pt.Y * matrix.M22 + matrix.OffsetY) : pt.Y;
+            if (!hasPoint)
+            {
+                minX = maxX = x;
+                minY = maxY = y;
+                hasPoint = true;
+            }
+            else
+            {
+                if (x < minX) minX = x;
+                if (x > maxX) maxX = x;
+                if (y < minY) minY = y;
+                if (y > maxY) maxY = y;
+            }
         }
 
         internal static PortableGeometryPath FromPathGeometry(PathGeometry pathGeometry, Rect bounds)

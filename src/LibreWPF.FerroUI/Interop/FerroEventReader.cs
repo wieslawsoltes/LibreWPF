@@ -1,3 +1,6 @@
+// Licensed to the .NET Foundation under one or more agreements.
+// The .NET Foundation licenses this file to you under the MIT license.
+
 using System;
 using System.Buffers.Binary;
 using System.Runtime.CompilerServices;
@@ -78,6 +81,16 @@ public ref struct FerroEventReader
 
     /// <summary>Total valid byte length reported by the <c>'FHE1'</c> header.</summary>
     public readonly int TotalBytes => _totalBytes;
+
+    /// <summary>
+    /// Returns a zero-copy read-only span directly over the 96-byte <see cref="FerroHostEventRecord"/>
+    /// records inside the native <c>'FHE1'</c> ring buffer.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public readonly ReadOnlySpan<FerroHostEventRecord> AsSpan()
+        => _isValid
+            ? MemoryMarshal.Cast<byte, FerroHostEventRecord>(_recordsBytes)
+            : ReadOnlySpan<FerroHostEventRecord>.Empty;
 
     /// <summary>Reads the next 96-byte event record without heap allocations.</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -306,4 +319,43 @@ public ref struct FerroEventReader
         tag = record.U64_0;
         payload = record.U64_1;
     }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static void UnpackTouch(
+        in FerroHostEventRecord record,
+        out float x,
+        out float y,
+        out float pressure,
+        out uint phase,
+        out uint modifiers,
+        out ulong pointerId)
+    {
+        x = record.F32_0;
+        y = record.F32_1;
+        pressure = record.F32_2;
+        phase = record.Flags & 0xFu;
+        modifiers = record.Flags >> 4;
+        pointerId = record.U64_0;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static void UnpackPinchGesture(
+        in FerroHostEventRecord record,
+        out float x,
+        out float y,
+        out float deltaX,
+        out float deltaY,
+        out int kind,
+        out uint modifiers)
+    {
+        x = record.F32_0;
+        y = record.F32_1;
+        deltaX = record.F32_2;
+        deltaY = record.F32_3;
+        kind = record.I32_0;
+        modifiers = record.Flags;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static bool UnpackThemeIsDark(in FerroHostEventRecord record) => (record.Flags & 1u) != 0;
 }
