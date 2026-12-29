@@ -75,7 +75,7 @@ namespace System.Windows.Media
     /// Derived Visuals render their content first and then render the children, or in other
     /// words, the content of a Visual is always behind the content of its children.
     /// </summary>
-    public abstract partial class Visual : DependencyObject, DUCE.IResource, IPortableVisualChildrenSource, IPortableVisualStateSource, IPortableVisualFastStateSource, IPortableVisualBoundsSource
+    public abstract partial class Visual : DependencyObject, DUCE.IResource, IPortableVisualChildrenSource, IPortableVisualStateSource, IPortableVisualFastStateSource, IPortableVisualSubtreeVersionSource, IPortableVisualBoundsSource
     {
         // --------------------------------------------------------------------
         //
@@ -2579,6 +2579,22 @@ namespace System.Windows.Media
         {
             child = GetVisualChild(index);
             return true;
+        }
+
+        private static ulong s_nextPortableSubtreeVersion = 1;
+        private ulong _portableSubtreeVersion = 1;
+
+        ulong IPortableVisualSubtreeVersionSource.PortableVisualSubtreeVersion => _portableSubtreeVersion;
+
+        internal void BumpPortableSubtreeVersion()
+        {
+            ulong next = System.Threading.Interlocked.Increment(ref s_nextPortableSubtreeVersion);
+            Visual current = this;
+            while (current != null)
+            {
+                current._portableSubtreeVersion = next;
+                current = current._parent as Visual;
+            }
         }
 
         bool IPortableVisualFastStateSource.TryGetPortableVisualFastState(out PortableVisualFastState state)
@@ -5449,6 +5465,7 @@ namespace System.Windows.Media
             VisualFlags flags,
             VisualProxyFlags proxyFlags)
         {
+            e?.BumpPortableSubtreeVersion();
             while ((e != null) &&
                    (!e.CheckFlagsAnd(flags) || !e.CheckFlagsOnAllChannels(proxyFlags)))
             {

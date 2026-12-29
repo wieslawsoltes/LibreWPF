@@ -1389,6 +1389,7 @@ namespace System.Windows
             {
                 _size = value;
                 InvalidateHitTestBounds();
+                BumpPortableSubtreeVersion();
             }
         }
 
@@ -3078,6 +3079,7 @@ namespace System.Windows
 
         private void switchVisibilityIfNeeded(Visibility visibility)
         {
+            BumpPortableSubtreeVersion();
             switch(visibility)
             {
                 case Visibility.Visible:

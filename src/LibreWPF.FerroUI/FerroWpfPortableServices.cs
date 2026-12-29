@@ -1946,6 +1946,7 @@ public sealed class FerroWindowActivationBridge : IDisposable
                 break;
             }
 
+            long tLoop0 = s_tracePerf ? Stopwatch.GetTimestamp() : 0;
             if (hasActivationService)
             {
                 FerroWpfWindowHost[] activeHosts = SnapshotHosts();
@@ -1979,6 +1980,7 @@ public sealed class FerroWindowActivationBridge : IDisposable
                     }
                 }
             }
+            long tLoop1 = s_tracePerf ? Stopwatch.GetTimestamp() : 0;
 
             if (primaryHost.IsDisposed || (continueRunning is not null && !continueRunning()))
             {
@@ -2009,9 +2011,10 @@ public sealed class FerroWindowActivationBridge : IDisposable
                     long t2 = tracePerf ? Stopwatch.GetTimestamp() : 0;
                     if (tracePerf)
                     {
+                        double flushMs = (tLoop1 - tLoop0) * 1000.0 / Stopwatch.Frequency;
                         double syncMs = (t1 - t0) * 1000.0 / Stopwatch.Frequency;
                         double renMs = (t2 - t1) * 1000.0 / Stopwatch.Frequency;
-                        Console.WriteLine($"[FERRO_PERF] visuals={target.VisualTreeWalker.RetainedVisualCount} cmds={pendingCmds} sync={syncMs:F2}ms ren={renMs:F2}ms rustUs={stats.FrameTimeUs} rendered={stats.VisualsRendered} culled={stats.VisualsCulled} dirty={stats.DirtyRectCount} full={stats.FullRedraw}");
+                        Console.WriteLine($"[FERRO_PERF] visuals={target.VisualTreeWalker.RetainedVisualCount} cmds={pendingCmds} flush={flushMs:F2}ms sync={syncMs:F2}ms ren={renMs:F2}ms rustUs={stats.FrameTimeUs} rendered={stats.VisualsRendered} culled={stats.VisualsCulled} dirty={stats.DirtyRectCount} full={stats.FullRedraw}");
                     }
                     h.MarkFramePresented();
                 }

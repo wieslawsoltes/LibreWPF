@@ -14,6 +14,15 @@ public interface IPortableVisualFastStateSource
     bool TryGetPortableVisualFastState(out PortableVisualFastState state);
 }
 
+/// <summary>
+/// Monotonic per-subtree invalidation version counter enabling O(1) clean-subtree skipping
+/// during retained visual-tree synchronization.
+/// </summary>
+public interface IPortableVisualSubtreeVersionSource
+{
+    ulong PortableVisualSubtreeVersion { get; }
+}
+
 public readonly struct PortableVisualFastState
 {
     public PortableVisualVisibility Visibility { get; init; }

@@ -72,6 +72,7 @@ public sealed class PortableVisualTreeWalker : IDisposable
     private readonly Dictionary<uint, object> _visualById = new();
     private readonly Dictionary<ulong, object> _visualByTag = new();
     private readonly List<RetainedVisualNode> _pruneScratch = new();
+    private readonly List<RetainedVisualNode> _skippedCleanNodes = new();
     private readonly Stack<uint> _scopePopStack = new(16);
 
     private uint _nextVisualId = 1;
@@ -143,6 +144,7 @@ public sealed class PortableVisualTreeWalker : IDisposable
 
         _syncGeneration++;
         _visitedNodeCount = 0;
+        _skippedCleanNodes.Clear();
         bool forceFull = _forceFullResync;
         _forceFullResync = false;
 
@@ -158,7 +160,7 @@ public sealed class PortableVisualTreeWalker : IDisposable
             return 0u;
         }
 
-        uint rootId = SyncVisualNode(rootVisual, sink, resourceResolver, forceFull);
+        uint rootId = SyncVisualNode(rootVisual, sink, resourceResolver, forceFull, out _, out _);
         if (rootId != _currentRootId || forceFull)
         {
             sink.SetRootVisual(rootId);
@@ -166,6 +168,7 @@ public sealed class PortableVisualTreeWalker : IDisposable
         }
 
         PruneStaleVisuals(sink);
+        _skippedCleanNodes.Clear();
         return rootId;
     }
 
@@ -184,6 +187,7 @@ public sealed class PortableVisualTreeWalker : IDisposable
         _nodesByVisual.Clear();
         _visualById.Clear();
         _visualByTag.Clear();
+        _skippedCleanNodes.Clear();
         _currentRootId = 0;
     }
 
@@ -191,8 +195,32 @@ public sealed class PortableVisualTreeWalker : IDisposable
         object visual,
         ILibreWpfDrawingSink sink,
         ILibreWpfResourceResolver? resourceResolver,
-        bool forceFull)
+        bool forceFull,
+        out int subtreeNodeCount,
+        out bool subtreeHasDynamicState)
     {
+        // Fast O(1) clean-subtree skip: when this visual and its entire descendant subtree
+        // have no dynamic/animated state and their monotonic Visual subtree version is unchanged,
+        // skip all state reads, draw-list checks, and child recursion.
+        if (!forceFull &&
+            _nodesByVisual.TryGetValue(visual, out RetainedVisualNode? existingNode) &&
+            !existingNode.ContentDirty &&
+            !existingNode.SubtreeHasDynamicState &&
+            existingNode.LastSyncedSubtreeVersion != 0UL &&
+            visual is IPortableVisualSubtreeVersionSource fastVerSrc &&
+            fastVerSrc.PortableVisualSubtreeVersion == existingNode.LastSyncedSubtreeVersion)
+        {
+            if (existingNode.LastSeenGeneration != _syncGeneration)
+            {
+                existingNode.LastSeenGeneration = _syncGeneration;
+                _visitedNodeCount += existingNode.SubtreeNodeCount;
+                _skippedCleanNodes.Add(existingNode);
+            }
+            subtreeNodeCount = existingNode.SubtreeNodeCount;
+            subtreeHasDynamicState = false;
+            return existingNode.VisualId;
+        }
+
         bool isSolidFastPath = visual is ILibreWpfVisualMetadataSource meta && meta.TryGetSolidColor(out _);
         bool hasContentSource = visual is IPortableDrawingContentSource or IPortableRenderDataSource or ILibreWpfDirectDrawingContent;
         LibreWpfVisualKind desiredKind = isSolidFastPath
@@ -224,6 +252,11 @@ public sealed class PortableVisualTreeWalker : IDisposable
             node.ResetForKind(desiredKind);
             isNew = true;
         }
+
+        ulong currentSubtreeVersion = visual is IPortableVisualSubtreeVersionSource verSrc
+            ? verSrc.PortableVisualSubtreeVersion
+            : 0UL;
+        bool localDynamic = currentSubtreeVersion == 0UL || isSolidFastPath || visual is ILibreWpfDirectDrawingContent;
 
         if (node.LastSeenGeneration != _syncGeneration)
         {
@@ -271,6 +304,7 @@ public sealed class PortableVisualTreeWalker : IDisposable
         }
         else
         {
+            localDynamic = true;
             PortableVisualLayoutState? layoutState = null;
             if (visual is IPortableVisualLayoutStateSource layoutStateSrc &&
                 layoutStateSrc.TryGetPortableVisualLayoutState(out PortableVisualLayoutState resolvedLayout))
@@ -374,7 +408,18 @@ public sealed class PortableVisualTreeWalker : IDisposable
         }
 
         // 4. Children (IPortableVisualChildrenSource)
-        SyncVisualChildren(visual, node, sink, resourceResolver, isNew || forceFull);
+        SyncVisualChildren(visual, node, sink, resourceResolver, isNew || forceFull, out int childrenNodeCount, out bool childrenDynamic);
+
+        if (node.HasAnimatedContent)
+        {
+            localDynamic = true;
+        }
+
+        subtreeNodeCount = 1 + childrenNodeCount;
+        subtreeHasDynamicState = localDynamic || childrenDynamic;
+        node.SubtreeNodeCount = subtreeNodeCount;
+        node.SubtreeHasDynamicState = subtreeHasDynamicState;
+        node.LastSyncedSubtreeVersion = currentSubtreeVersion;
 
         return node.VisualId;
     }
@@ -775,8 +820,12 @@ public sealed class PortableVisualTreeWalker : IDisposable
         RetainedVisualNode node,
         ILibreWpfDrawingSink sink,
         ILibreWpfResourceResolver? resourceResolver,
-        bool force)
+        bool force,
+        out int totalChildNodes,
+        out bool anyChildDynamic)
     {
+        totalChildNodes = 0;
+        anyChildDynamic = false;
         if (visual is not IPortableVisualChildrenSource childrenSource ||
             !childrenSource.TryGetPortableVisualChildCount(out int count) ||
             count <= 0)
@@ -805,7 +854,9 @@ public sealed class PortableVisualTreeWalker : IDisposable
                     continue;
                 }
 
-                uint childId = SyncVisualNode(child, sink, resourceResolver, force);
+                uint childId = SyncVisualNode(child, sink, resourceResolver, force, out int childNodeCount, out bool childDynamic);
+                totalChildNodes += childNodeCount;
+                if (childDynamic) anyChildDynamic = true;
                 int zIndex = child is ILibreWpfVisualMetadataSource meta ? meta.ZIndex : 0;
                 newChildIdsBuf[newCount] = childId;
                 newZIndicesBuf[newCount] = zIndex;
@@ -985,11 +1036,30 @@ public sealed class PortableVisualTreeWalker : IDisposable
         return true;
     }
 
+    private void MarkSkippedSubtreeSeen(RetainedVisualNode node)
+    {
+        for (int i = 0; i < node.ChildIds.Count; i++)
+        {
+            if (_visualById.TryGetValue(node.ChildIds[i], out object? childObj) &&
+                _nodesByVisual.TryGetValue(childObj, out RetainedVisualNode? childNode) &&
+                childNode.LastSeenGeneration != _syncGeneration)
+            {
+                childNode.LastSeenGeneration = _syncGeneration;
+                MarkSkippedSubtreeSeen(childNode);
+            }
+        }
+    }
+
     private void PruneStaleVisuals(ILibreWpfDrawingSink sink)
     {
         if (_visitedNodeCount == _nodesByVisual.Count)
         {
             return;
+        }
+
+        for (int i = 0; i < _skippedCleanNodes.Count; i++)
+        {
+            MarkSkippedSubtreeSeen(_skippedCleanNodes[i]);
         }
 
         _pruneScratch.Clear();
@@ -2836,6 +2906,9 @@ public sealed class PortableVisualTreeWalker : IDisposable
         public bool ContentDirty;
         public bool HasAnimatedContent;
         public bool HasRecordedDrawable;
+        public ulong LastSyncedSubtreeVersion;
+        public int SubtreeNodeCount = 1;
+        public bool SubtreeHasDynamicState = true;
         public object? LastContentObject;
         public PortableRenderDataSnapshot? LastRenderDataSnapshot;
 
@@ -2866,6 +2939,9 @@ public sealed class PortableVisualTreeWalker : IDisposable
             ContentDirty = true;
             HasAnimatedContent = false;
             HasRecordedDrawable = false;
+            LastSyncedSubtreeVersion = 0UL;
+            SubtreeNodeCount = 1;
+            SubtreeHasDynamicState = true;
             LastContentObject = null;
             LastRenderDataSnapshot = null;
         }

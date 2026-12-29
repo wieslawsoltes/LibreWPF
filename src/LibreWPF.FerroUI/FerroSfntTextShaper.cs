@@ -13,6 +13,8 @@ internal sealed class FerroSfntTextShaper
 {
     private readonly ConditionalWeakTable<PortableTextFont, ParsedSfntFace> _faceCache = new();
     private readonly Dictionary<SimpleShapingKey, FerroShapedParagraph> _simpleCache = new();
+    private readonly Dictionary<SingleLineShapingKey, SingleLineCacheEntry> _singleLineCache = new();
+    private readonly Dictionary<ShapedAtomsKey, ShapedAtomsEntry> _atomsCache = new();
     private readonly object _simpleCacheGate = new();
 
     private readonly record struct SimpleShapingKey(
@@ -21,7 +23,39 @@ internal sealed class FerroSfntTextShaper
         int FontSizeBits,
         int MaxWidthBits,
         int LineHeightBits,
+        int StyleAscentBits,
+        int StyleDescentBits,
         byte Flags);
+
+    private readonly record struct SingleLineShapingKey(
+        PortableTextFont? Font,
+        string Text,
+        int FontSizeBits,
+        int LineHeightBits,
+        int StyleAscentBits,
+        int StyleDescentBits,
+        byte Flags);
+
+    private readonly record struct SingleLineCacheEntry(
+        FerroShapedParagraph Paragraph,
+        float TotalAdvance);
+
+    private readonly record struct ShapedAtomsKey(
+        PortableTextFont? Font,
+        string Text,
+        int FontSizeBits,
+        int StyleAscentBits,
+        int StyleDescentBits,
+        bool HasStyleMetrics);
+
+    private sealed record ShapedAtomsEntry(
+        ShapedAtom[] Atoms,
+        PortableTextFont[] Fonts,
+        PortableTextIntrinsicWidths IntrinsicWidths,
+        float DefaultFaceLineHeight,
+        float DefaultAscent,
+        float TotalAdvance,
+        bool HasNewline);
 
     public IPortableTextParagraph Format(in PortableTextParagraphRequest request)
         => FormatCore(in request, default, default, isInline: false);
@@ -43,41 +77,137 @@ internal sealed class FerroSfntTextShaper
         float maxWidth = float.IsFinite(request.MaximumWidth) && request.MaximumWidth > 0f ? request.MaximumWidth : float.PositiveInfinity;
         sbyte bidi = request.RightToLeft ? (sbyte)1 : (sbyte)0;
         ReadOnlySpan<PortableTextStyle> styles = request.Styles.Span;
+        float explicitLineHeight = float.IsFinite(request.LineHeight) && request.LineHeight > 0f
+            ? request.LineHeight
+            : 0f;
 
-        // Fast bounded LRU-like cache for common single-style non-inline labels/cells.
-        bool canCacheSimple = !isInline &&
-                              styles.IsEmpty &&
-                              styleMetrics.IsEmpty &&
-                              inlineObjects.IsEmpty &&
-                              text.Length <= 128 &&
-                              request.IncrementalTab <= 0f;
-        SimpleShapingKey simpleKey = default;
-        if (canCacheSimple &&
+        // Fast path for single-style text (covers both Format and FormatInline with 0 or 1 covering style).
+        bool isSingleStyle = inlineObjects.IsEmpty &&
+                             request.IncrementalTab <= 0f &&
+                             (styles.IsEmpty ||
+                              (styles.Length == 1 &&
+                               styles[0].Start == 0 &&
+                               styles[0].Length == text.Length &&
+                               styleMetrics.Length <= 1 &&
+                               (styles[0].Font is null || ReferenceEquals(styles[0].Font, request.Font))));
+
+        if (isSingleStyle &&
+            text.Length <= 512 &&
             System.Runtime.InteropServices.MemoryMarshal.TryGetString(request.Text, out string? textStr, out int strStart, out int strLen) &&
             textStr is not null && strStart == 0 && strLen == textStr.Length)
         {
+            float effEm = styles.Length == 1 && float.IsFinite(styles[0].FontSize) && styles[0].FontSize > 0f
+                ? styles[0].FontSize
+                : defaultEm;
+            bool hasStyleMetrics = styles.Length == 1 && styleMetrics.Length == 1;
+            int emBits = BitConverter.SingleToInt32Bits(effEm);
+            int lhBits = BitConverter.SingleToInt32Bits(explicitLineHeight);
+            int styleAscBits = hasStyleMetrics ? BitConverter.SingleToInt32Bits(styleMetrics[0].Ascent) : 0;
+            int styleDescBits = hasStyleMetrics ? BitConverter.SingleToInt32Bits(styleMetrics[0].Descent) : 0;
             byte flags = (byte)((request.RightToLeft ? 1 : 0) |
                                 ((int)request.Alignment << 1) |
                                 ((int)request.Wrapping << 3) |
-                                (request.MeasureIntrinsicWidths ? 32 : 0));
-            simpleKey = new SimpleShapingKey(
+                                (request.MeasureIntrinsicWidths ? 32 : 0) |
+                                (isInline ? 64 : 0) |
+                                (hasStyleMetrics ? 128 : 0));
+
+            bool checkSingleLine = request.Alignment == PortableTextAlignment.Left;
+            var singleLineKey = checkSingleLine
+                ? new SingleLineShapingKey(request.Font, textStr, emBits, lhBits, styleAscBits, styleDescBits, flags)
+                : default;
+            var simpleKey = new SimpleShapingKey(
                 request.Font,
                 textStr,
-                BitConverter.SingleToInt32Bits(defaultEm),
+                emBits,
                 BitConverter.SingleToInt32Bits(maxWidth),
-                BitConverter.SingleToInt32Bits(float.IsFinite(request.LineHeight) && request.LineHeight > 0f ? request.LineHeight : 0f),
+                lhBits,
+                styleAscBits,
+                styleDescBits,
                 flags);
+            var atomsKey = new ShapedAtomsKey(
+                request.Font,
+                textStr,
+                emBits,
+                styleAscBits,
+                styleDescBits,
+                hasStyleMetrics);
+
+            ShapedAtomsEntry? cachedAtoms;
             lock (_simpleCacheGate)
             {
+                if (checkSingleLine &&
+                    _singleLineCache.TryGetValue(singleLineKey, out SingleLineCacheEntry slEntry) &&
+                    slEntry.TotalAdvance <= maxWidth)
+                {
+                    return slEntry.Paragraph;
+                }
+
                 if (_simpleCache.TryGetValue(simpleKey, out FerroShapedParagraph? cachedPara))
                 {
                     return cachedPara;
                 }
+
+                _atomsCache.TryGetValue(atomsKey, out cachedAtoms);
             }
-        }
-        else
-        {
-            canCacheSimple = false;
+
+            if (cachedAtoms is null)
+            {
+                cachedAtoms = BuildSingleStyleAtoms(
+                    text,
+                    request.Font,
+                    effEm,
+                    hasStyleMetrics ? styleMetrics[0].Ascent : float.NaN,
+                    hasStyleMetrics ? styleMetrics[0].Descent : float.NaN);
+
+                lock (_simpleCacheGate)
+                {
+                    if (_atomsCache.Count >= 4096)
+                    {
+                        _atomsCache.Clear();
+                    }
+                    _atomsCache[atomsKey] = cachedAtoms;
+                }
+            }
+
+            PortableTextIntrinsicWidths? intrinsic = request.MeasureIntrinsicWidths ? cachedAtoms.IntrinsicWidths : null;
+            FerroShapedParagraph fastResult = LayoutAtoms(
+                cachedAtoms.Atoms,
+                startAtomIndex: 0,
+                fallbackInputStart: 0,
+                textLength: text.Length,
+                in request,
+                maxWidth,
+                bidi,
+                cachedAtoms.Fonts,
+                cachedAtoms.DefaultFaceLineHeight,
+                cachedAtoms.DefaultAscent,
+                explicitLineHeight,
+                intrinsic,
+                isInline,
+                knownHasNewline: cachedAtoms.HasNewline,
+                knownTotalAdvance: cachedAtoms.TotalAdvance);
+
+            lock (_simpleCacheGate)
+            {
+                if (checkSingleLine && !cachedAtoms.HasNewline && fastResult.Lines.Length == 1 && cachedAtoms.TotalAdvance <= maxWidth)
+                {
+                    if (_singleLineCache.Count >= 4096)
+                    {
+                        _singleLineCache.Clear();
+                    }
+                    _singleLineCache[singleLineKey] = new SingleLineCacheEntry(fastResult, cachedAtoms.TotalAdvance);
+                }
+                else
+                {
+                    if (_simpleCache.Count >= 4096)
+                    {
+                        _simpleCache.Clear();
+                    }
+                    _simpleCache[simpleKey] = fastResult;
+                }
+            }
+
+            return fastResult;
         }
 
         var fontList = new List<PortableTextFont>(4);
@@ -300,11 +430,8 @@ internal sealed class FerroSfntTextShaper
         // Step 3: Line breaking (hard breaks + word-boundary wrapping + emergency break) & placement.
         float defaultFaceLineHeight = ComputeLineHeight(parsedFaces.Count > 0 ? parsedFaces[0] : null, defaultEm, defaultEm * 1.2f);
         float defaultAscent = ComputeAscent(parsedFaces.Count > 0 ? parsedFaces[0] : null, defaultEm);
-        float explicitLineHeight = float.IsFinite(request.LineHeight) && request.LineHeight > 0f
-            ? request.LineHeight
-            : 0f;
 
-        FerroShapedParagraph result = LayoutAtoms(
+        return LayoutAtoms(
             rawGlyphs.ToArray(),
             startAtomIndex: 0,
             fallbackInputStart: 0,
@@ -318,20 +445,141 @@ internal sealed class FerroSfntTextShaper
             explicitLineHeight,
             intrinsicWidths,
             isInline);
+    }
 
-        if (canCacheSimple)
+    private ShapedAtomsEntry BuildSingleStyleAtoms(
+        ReadOnlySpan<char> text,
+        PortableTextFont? font,
+        float emSize,
+        float styleAscent,
+        float styleDescent)
+    {
+        ParsedSfntFace? face = font is not null ? GetOrParseFace(font) : null;
+        PortableTextFont[] fonts = font is not null ? [font] : [];
+        float defaultAscent = ComputeAscent(face, emSize);
+        float defaultFaceLineHeight = ComputeLineHeight(face, emSize, emSize * 1.2f);
+        float ascent = !float.IsNaN(styleAscent) ? styleAscent : defaultAscent;
+        float descent = !float.IsNaN(styleDescent) ? styleDescent : ComputeDescent(face, emSize);
+        float atomLineHeight = ComputeLineHeight(face, emSize, ascent + descent);
+
+        ShapedAtom[] atoms = text.Length == 0 ? [] : new ShapedAtom[text.Length];
+        int count = 0;
+        int pos = 0;
+        bool hasNewline = false;
+        float totalAdvance = 0f;
+        float minW = 0f;
+        float maxW = 0f;
+        float curLineW = 0f;
+        float curWordW = 0f;
+
+        while (pos < text.Length)
         {
-            lock (_simpleCacheGate)
+            int clusterStart = pos;
+            int codePoint;
+            char ch = text[pos];
+            if (char.IsHighSurrogate(ch) && pos + 1 < text.Length && char.IsLowSurrogate(text[pos + 1]))
             {
-                if (_simpleCache.Count >= 1024)
-                {
-                    _simpleCache.Clear();
-                }
-                _simpleCache[simpleKey] = result;
+                codePoint = char.ConvertToUtf32(ch, text[pos + 1]);
+                pos += 2;
             }
+            else
+            {
+                codePoint = ch;
+                pos += 1;
+            }
+
+            if (codePoint == '\r' && pos < text.Length && text[pos] == '\n')
+            {
+                pos++;
+            }
+
+            int clusterEnd = pos;
+            bool isNewline = codePoint is '\r' or '\n';
+            if (isNewline)
+            {
+                hasNewline = true;
+                if (curWordW > minW) minW = curWordW;
+                if (curLineW > maxW) maxW = curLineW;
+                curWordW = 0f;
+                curLineW = 0f;
+                atoms[count++] = new ShapedAtom
+                {
+                    GlyphId = 0u,
+                    Cluster = clusterStart,
+                    ClusterEnd = clusterEnd,
+                    Advance = 0f,
+                    FontIndex = 0u,
+                    Ascent = ascent,
+                    Descent = descent,
+                    LineHeight = atomLineHeight,
+                    IsNewline = true,
+                    IsWhitespace = true,
+                };
+                continue;
+            }
+
+            bool isTab = codePoint == '\t';
+            uint glyphId = 0u;
+            float advance;
+            if (isTab)
+            {
+                advance = emSize * 2f;
+            }
+            else if (face is not null)
+            {
+                glyphId = face.MapCodePoint(codePoint);
+                advance = face.GetAdvance(glyphId, emSize);
+            }
+            else
+            {
+                glyphId = (uint)Math.Clamp(codePoint, 0, ushort.MaxValue);
+                advance = codePoint == ' ' ? emSize * 0.30f : emSize * 0.56f;
+            }
+
+            bool isWs = codePoint == ' ' || isTab;
+            totalAdvance += advance;
+            curLineW += advance;
+            if (isWs)
+            {
+                if (curWordW > minW) minW = curWordW;
+                curWordW = 0f;
+            }
+            else
+            {
+                curWordW += advance;
+            }
+
+            atoms[count++] = new ShapedAtom
+            {
+                GlyphId = glyphId,
+                Cluster = clusterStart,
+                ClusterEnd = clusterEnd,
+                Advance = advance,
+                FontIndex = 0u,
+                Ascent = ascent,
+                Descent = descent,
+                LineHeight = atomLineHeight,
+                IsWhitespace = isWs,
+                IsTab = isTab,
+            };
         }
 
-        return result;
+        if (curWordW > minW) minW = curWordW;
+        if (curLineW > maxW) maxW = curLineW;
+
+        if (count != atoms.Length)
+        {
+            Array.Resize(ref atoms, count);
+        }
+
+        return new ShapedAtomsEntry(
+            atoms,
+            fonts,
+            new PortableTextIntrinsicWidths(minW, maxW),
+            defaultFaceLineHeight,
+            defaultAscent,
+            totalAdvance,
+            hasNewline);
     }
 
     private static FerroShapedParagraph LayoutAtoms(
@@ -347,8 +595,91 @@ internal sealed class FerroSfntTextShaper
         float defaultAscent,
         float explicitLineHeight,
         PortableTextIntrinsicWidths? intrinsicWidths,
-        bool isInline)
+        bool isInline,
+        bool knownHasNewline = true,
+        float knownTotalAdvance = float.PositiveInfinity)
     {
+        // Fast single-line unwrapped path: zero List<T> / ToArray() intermediate allocations.
+        if (startAtomIndex == 0 &&
+            !knownHasNewline &&
+            knownTotalAdvance <= maxWidth &&
+            request.Alignment == PortableTextAlignment.Left &&
+            request.IncrementalTab <= 0f &&
+            rawGlyphs.Length > 0)
+        {
+            float maxAsc = defaultAscent;
+            float maxDesc = defaultFaceLineHeight - defaultAscent;
+            float maxAtomLh = defaultFaceLineHeight;
+            int lastNonWs = rawGlyphs.Length - 1;
+            while (lastNonWs >= 0 && rawGlyphs[lastNonWs].IsWhitespace && !rawGlyphs[lastNonWs].IsTab)
+            {
+                lastNonWs--;
+            }
+
+            float visibleWidth = 0f;
+            float penX = 0f;
+            for (int i = 0; i < rawGlyphs.Length; i++)
+            {
+                ref readonly ShapedAtom a = ref rawGlyphs[i];
+                if (a.Ascent > maxAsc) maxAsc = a.Ascent;
+                if (a.Descent > maxDesc) maxDesc = a.Descent;
+                if (a.LineHeight > maxAtomLh) maxAtomLh = a.LineHeight;
+                penX += a.Advance;
+                if (i <= lastNonWs) visibleWidth = penX;
+            }
+
+            float lineH = explicitLineHeight > 0f ? explicitLineHeight : MathF.Max(maxAtomLh, maxAsc + maxDesc);
+            float baselineOffset = maxAsc;
+            var exactGlyphs = new PortableTextGlyph[rawGlyphs.Length];
+            float cursorX = 0f;
+            for (int i = 0; i < rawGlyphs.Length; i++)
+            {
+                ref readonly ShapedAtom a = ref rawGlyphs[i];
+                exactGlyphs[i] = new PortableTextGlyph(
+                    GlyphId: a.GlyphId,
+                    Cluster: a.Cluster,
+                    ClusterEnd: a.ClusterEnd,
+                    X: cursorX,
+                    Y: baselineOffset,
+                    Advance: a.Advance,
+                    BidiLevel: bidi,
+                    FontIndex: a.FontIndex,
+                    IsTab: a.IsTab,
+                    IsCollapseSymbol: false);
+                cursorX += a.Advance;
+            }
+
+            var exactLines = new PortableTextLineInfo[]
+            {
+                new(
+                    GlyphStart: 0,
+                    GlyphCount: rawGlyphs.Length,
+                    InputStart: rawGlyphs[0].Cluster,
+                    InputEnd: rawGlyphs[^1].ClusterEnd,
+                    Width: visibleWidth,
+                    Y: 0f,
+                    Height: lineH),
+            };
+            var exactBaselines = new float[] { baselineOffset };
+            return new FerroShapedParagraph(
+                exactGlyphs,
+                exactLines,
+                exactBaselines,
+                fonts,
+                intrinsicWidths,
+                [],
+                collapsedRange: null,
+                reflowState: new ReflowState(
+                    rawGlyphs,
+                    textLength,
+                    request,
+                    bidi,
+                    defaultFaceLineHeight,
+                    defaultAscent,
+                    explicitLineHeight,
+                    isInline));
+        }
+
         var outGlyphs = new List<PortableTextGlyph>(Math.Max(0, rawGlyphs.Length - startAtomIndex));
         var outLines = new List<PortableTextLineInfo>(4);
         var outBaselines = new List<float>(4);

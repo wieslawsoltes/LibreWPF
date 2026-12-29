@@ -47,16 +47,12 @@ internal static class FerroPresentationSourceFactory
         {
             return CreateCore(s);
         }
-        catch (PlatformNotSupportedException)
+        catch (Exception ex) when (ex is PlatformNotSupportedException or FileNotFoundException or TypeLoadException)
         {
-            return null;
-        }
-        catch (FileNotFoundException)
-        {
-            return null;
-        }
-        catch (TypeLoadException)
-        {
+            if (Environment.GetEnvironmentVariable("FERRO_WPF_TRACE_PERF") == "1")
+            {
+                Console.WriteLine($"[FERRO_PERF] FerroPresentationSourceFactory.TryCreate failed: {ex.GetType().FullName}: {ex.Message}");
+            }
             return null;
         }
     }
