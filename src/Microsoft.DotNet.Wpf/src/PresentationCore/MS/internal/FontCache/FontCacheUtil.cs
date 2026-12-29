@@ -606,6 +606,15 @@ namespace MS.Internal.FontCache
             return isEnumerable;
         }
 
+        /// <summary>
+        /// Whether a location such as "/Fonts/" or "/Assembly;component/Fonts/" is one in the application of the base URI.
+        /// Outside of Windows System.Uri takes a string with a leading slash for the absolute path of a file.
+        /// </summary>
+        internal static bool IsRootedInBaseUri(Uri baseUri, string location)
+        {
+            return baseUri != null && !baseUri.IsFile && location.StartsWith('/') && !location.StartsWith("//", StringComparison.Ordinal);
+        }
+
         internal static bool IsAppSpecificUri(Uri fontLocation)
         {
             // Only file:// Uris that refer to local drives can be cached across applications.

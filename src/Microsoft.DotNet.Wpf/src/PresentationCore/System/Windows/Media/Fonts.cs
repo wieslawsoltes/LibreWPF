@@ -85,7 +85,8 @@ namespace System.Windows.Media
 
             // Determine the font location from the base URI and location string.
             Uri fontLocation;
-            if (!string.IsNullOrEmpty(location) && Uri.TryCreate(location, UriKind.Absolute, out fontLocation))
+            bool isRootedInBaseUri = !string.IsNullOrEmpty(location) && Util.IsRootedInBaseUri(baseUri, location);
+            if (!isRootedInBaseUri && !string.IsNullOrEmpty(location) && Uri.TryCreate(location, UriKind.Absolute, out fontLocation))
             {
                 // absolute location; make sure we support absolute font family references for this scheme
                 if (!Util.IsSupportedSchemeForAbsoluteFontFamilyUri(fontLocation))
@@ -107,7 +108,9 @@ namespace System.Windows.Media
                 else if (Util.IsReferenceToWindowsFonts(location))
                     location = "./" + location;
 
-                fontLocation = new Uri(baseUri, location);
+                fontLocation = isRootedInBaseUri
+                    ? new Uri(baseUri, new Uri(location, UriKind.Relative))
+                    : new Uri(baseUri, location);
             }
 
             // Create the font families.
