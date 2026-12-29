@@ -4,8 +4,7 @@
     <LibreWpfWindowBackend Condition="'$(LibreWpfWindowBackend)' == ''">Auto</LibreWpfWindowBackend>
     <LibreWpfRenderBackend Condition="'$(LibreWpfRenderBackend)' == ''">Auto</LibreWpfRenderBackend>
     <LibreWpfFerroUiProjectPath>$(MSBuildThisFileDirectory)..\..\..\src\LibreWPF.FerroUI\LibreWPF.FerroUI.csproj</LibreWpfFerroUiProjectPath>
-    <ProGpuWpfManagedPackageVersion Condition="'$(ProGpuWpfManagedPackageVersion)' == ''">0.1.0-preview.73</ProGpuWpfManagedPackageVersion>
-    <ProGpuWpfUseCurrentRuntimeIdentifier Condition="'$(ProGpuWpfUseCurrentRuntimeIdentifier)' == ''">false</ProGpuWpfUseCurrentRuntimeIdentifier>
+    <ProGpuWpfManagedPackageVersion Condition="'$(ProGpuWpfManagedPackageVersion)' == ''">0.1.0-preview.74</ProGpuWpfManagedPackageVersion>
   </PropertyGroup>
 
   <Import Project="..\..\..\packaging\ProGPU.Wpf.Sdk\Sdk\Sdk.props" />
