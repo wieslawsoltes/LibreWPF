@@ -1959,9 +1959,13 @@ namespace System.Windows.Documents
                 range = new TextRange(composition._CompositionStart, composition._CompositionEnd, true /* ignoreTextUnitBoundaries */);
                 text = this.TextEditor._FilterText(composition.CompositionText, range, /*filterMaxLength:*/false);
 
-                // A change in length should not happen other than for MaxLength filtering during finalization since we cover those
-                // cases and reject input if necessary when the IME edits the document in the first place.
-                Invariant.Assert(text.Length == composition.CompositionText.Length);
+                // What the IME inserts was filtered when it edited the document. But a composition over a selection starts with
+                // the text that is there already, and a program may have set text the filter would cut, such as a line break
+                // without AcceptsReturn. The offsets of the following edits count that text in full, so it stays as it is.
+                if (text.Length != composition.CompositionText.Length)
+                {
+                    text = composition.CompositionText;
+                }
             }
 
             //
