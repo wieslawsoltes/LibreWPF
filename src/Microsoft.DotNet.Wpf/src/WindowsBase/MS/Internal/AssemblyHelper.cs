@@ -107,7 +107,7 @@ namespace MS.Internal
             if (s_systemDrawingExtensionMethods is null &&
                 (force || IsLoaded(UncommonAssembly.System_Drawing_Common)))
             {
-                s_systemDrawingExtensionMethods = (SystemDrawingExtensionMethods?)LoadExtensionFor("SystemDrawing");
+                s_systemDrawingExtensionMethods = (SystemDrawingExtensionMethods?)LoadExtensionFor("SystemDrawing", UncommonAssembly.System_Drawing_Common);
             }
 
             return s_systemDrawingExtensionMethods;
@@ -125,7 +125,7 @@ namespace MS.Internal
             if (s_systemXmlExtensionMethods is null &&
                 (force || IsLoaded(UncommonAssembly.System_Private_Xml)))
             {
-                s_systemXmlExtensionMethods = (SystemXmlExtensionMethods?)LoadExtensionFor("SystemXml");
+                s_systemXmlExtensionMethods = (SystemXmlExtensionMethods?)LoadExtensionFor("SystemXml", UncommonAssembly.System_Private_Xml);
             }
 
             return s_systemXmlExtensionMethods;
@@ -143,7 +143,7 @@ namespace MS.Internal
             if (s_systemXmlLinqExtensionMethods is null &&
                 (force || IsLoaded(UncommonAssembly.System_Private_Xml_Linq)))
             {
-                s_systemXmlLinqExtensionMethods = (SystemXmlLinqExtensionMethods?)LoadExtensionFor("SystemXmlLinq");
+                s_systemXmlLinqExtensionMethods = (SystemXmlLinqExtensionMethods?)LoadExtensionFor("SystemXmlLinq", UncommonAssembly.System_Private_Xml_Linq);
             }
 
             return s_systemXmlLinqExtensionMethods;
@@ -161,7 +161,7 @@ namespace MS.Internal
             if (s_systemDataExtensionMethods is null &&
                 (force || IsLoaded(UncommonAssembly.System_Data_Common)))
             {
-                s_systemDataExtensionMethods = (SystemDataExtensionMethods?)LoadExtensionFor("SystemData");
+                s_systemDataExtensionMethods = (SystemDataExtensionMethods?)LoadExtensionFor("SystemData", UncommonAssembly.System_Data_Common);
             }
 
             return s_systemDataExtensionMethods;
@@ -184,7 +184,7 @@ namespace MS.Internal
             if (s_systemCoreExtensionMethods == null &&
                 (force || IsLoaded(UncommonAssembly.System_Linq_Expressions)))
             {
-                s_systemCoreExtensionMethods = (SystemCoreExtensionMethods?)LoadExtensionFor("SystemCore");
+                s_systemCoreExtensionMethods = (SystemCoreExtensionMethods?)LoadExtensionFor("SystemCore", UncommonAssembly.System_Linq_Expressions);
             }
 
             return s_systemCoreExtensionMethods;
@@ -195,8 +195,14 @@ namespace MS.Internal
         #region Private Methods
 
         // Get the extension class for the given assembly
-        private static object? LoadExtensionFor(string name)
+        private static object? LoadExtensionFor(string name, UncommonAssembly assemblyEnum)
         {
+            // Data binding asks for every value it reads, and a failed load is slow: ask once.
+            if (s_records[(int)assemblyEnum].IsExtensionMissing)
+            {
+                return null;
+            }
+
             // build the full display name of the extension assembly
             string assemblyName = Assembly.GetExecutingAssembly().FullName!;
             string extensionAssemblyName = assemblyName.Replace("WindowsBase", $"PresentationFramework-{name}")
@@ -209,6 +215,11 @@ namespace MS.Internal
             if (extensionType is not null)
             {
                 result = Activator.CreateInstance(extensionType);
+            }
+            else
+            {
+                // Like IsLoaded, this only ever changes from false to true, so no lock is needed.
+                s_records[(int)assemblyEnum].IsExtensionMissing = true;
             }
 
             return result;
@@ -249,6 +260,7 @@ namespace MS.Internal
         {
             public string Name { get; set; }
             public bool IsLoaded { get; set; }
+            public bool IsExtensionMissing { get; set; }
         }
 
         private static readonly AssemblyRecord[] s_records;
