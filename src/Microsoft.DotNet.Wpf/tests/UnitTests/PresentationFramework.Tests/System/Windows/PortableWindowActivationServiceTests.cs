@@ -694,6 +694,39 @@ public partial class PortableWindowActivationServiceTests
         });
     }
 
+    // 75 is F9 in X11 and the divide key of the keypad on macOS, but the 4 of the keypad on Windows.
+    [PortableInputFact]
+    public void AltWithAKeyIsNoCharacterCodeOutsideWindows()
+    {
+        if (OperatingSystem.IsWindows()) return;
+
+        RunInUiApartment(() =>
+        {
+            using IPortablePresentationSourceHost host = PortablePresentationSourceHost.Create();
+            var source = (PresentationSource)host;
+            var root = new HitTestElement { Focusable = true };
+            host.RootVisual = root; host.SetClientSize(200, 100);
+            Keyboard.Focus(root).Should().BeSameAs(root);
+            string typed = string.Empty;
+            int f9 = 0;
+            root.KeyDown += (_, e) => { if (e.Key == Key.System && e.SystemKey == Key.F9) f9++; };
+            root.TextInput += (_, e) => typed += e.Text;
+            void Send(PortableInputEventKind kind, string key, int scanCode, PortableInputModifiers modifiers) =>
+                PortableWindowActivationService.ProcessInput(source,
+                    new PortableInputEventArgs(kind, key: key, scanCode: scanCode, modifiers: modifiers));
+            try
+            {
+                Send(PortableInputEventKind.KeyDown, "LeftAlt", 64, PortableInputModifiers.Alt);
+                Send(PortableInputEventKind.KeyDown, "F9", 75, PortableInputModifiers.Alt);
+                Send(PortableInputEventKind.KeyUp, "F9", 75, PortableInputModifiers.Alt);
+                Send(PortableInputEventKind.KeyUp, "LeftAlt", 64, PortableInputModifiers.None);
+                f9.Should().Be(1);
+                typed.Should().BeEmpty();
+            }
+            finally { Keyboard.ClearFocus(); }
+        });
+    }
+
     [PortableInputFact]
     public void PointerSourceCaptureRoutingRetainsOriginalAndRoutedPressOwnership()
     {
