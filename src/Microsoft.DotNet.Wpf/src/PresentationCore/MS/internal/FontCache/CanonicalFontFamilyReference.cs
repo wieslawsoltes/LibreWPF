@@ -41,7 +41,8 @@ namespace MS.Internal.FontCache
                 }
                 else
                 {
-                    if (Uri.TryCreate(locationString, UriKind.Absolute, out absoluteUri))
+                    bool isRootedInBaseUri = Util.IsRootedInBaseUri(baseUri, locationString);
+                    if (!isRootedInBaseUri && Uri.TryCreate(locationString, UriKind.Absolute, out absoluteUri))
                     {
                         // Location is an absolute URI. Make sure it's a supported scheme.
                         resolved = Util.IsSupportedSchemeForAbsoluteFontFamilyUri(absoluteUri);
@@ -49,7 +50,9 @@ namespace MS.Internal.FontCache
                     else if (baseUri != null && Util.IsEnumerableFontUriScheme(baseUri))
                     {
                         // Location is relative to the base URI.
-                        resolved = Uri.TryCreate(baseUri, locationString, out absoluteUri);
+                        resolved = isRootedInBaseUri
+                            ? Uri.TryCreate(baseUri, new Uri(locationString, UriKind.Relative), out absoluteUri)
+                            : Uri.TryCreate(baseUri, locationString, out absoluteUri);
                     }
                 }
 

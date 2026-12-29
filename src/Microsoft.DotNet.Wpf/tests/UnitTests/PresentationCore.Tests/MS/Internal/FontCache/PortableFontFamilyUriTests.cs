@@ -36,6 +36,8 @@ public sealed class PortableFontFamilyUriTests
 
     [Theory]
     [InlineData("./Fonts/#Roboto Condensed", "pack://application:,,,/FontLib;component/Fonts/#Roboto Condensed")]
+    [InlineData("/FontLib;component/Fonts/#Inter", "pack://application:,,,/FontLib;component/Fonts/#Inter")]
+    [InlineData("/Fonts/#Inter", "pack://application:,,,/Fonts/#Inter")]
     [InlineData("./Fonts/#Inter Variable Text", "pack://application:,,,/FontLib;component/Fonts/#Inter Variable Text")]
     [InlineData("./Fonts/Face.ttf#Inter", "pack://application:,,,/FontLib;component/Fonts/Face.ttf#Inter")]
     public void AbsoluteAndRelativeApplicationFontsResolveToTheSameIdentity(string relative, string absolute)
@@ -59,6 +61,17 @@ public sealed class PortableFontFamilyUriTests
     {
         _ = BaseUriHelper.PackAppBaseUri;
         Assert.Same(CanonicalFontFamilyReference.Unresolved, CanonicalFontFamilyReference.Create(null!, normalized));
+    }
+
+    [Fact]
+    public void ALeadingSlashWithoutAnApplicationStaysTheFileItWas()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return; // Such a string is no absolute path there.
+        }
+
+        Assert.Equal(new Uri("file:///opt/Fonts/"), new FontFamilyIdentifier("/opt/Fonts/#Inter", null!)[0].LocationUri);
     }
 
     [Fact]
