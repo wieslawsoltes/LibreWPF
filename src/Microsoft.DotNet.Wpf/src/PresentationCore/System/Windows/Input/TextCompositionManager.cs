@@ -716,6 +716,13 @@ namespace System.Windows.Input
         // AltNumpad key handler
         private bool EnterAltNumpadEntryMode(Key key)
         {
+            // Only Windows enters characters this way. The scan codes below and the OEM code page are those of Windows:
+            // elsewhere the same numbers are other keys, for example F9 in X11.
+            if (!OperatingSystem.IsWindows())
+            {
+                return false;
+            }
+
             bool handled = false;
             if(key == Key.LeftAlt || key == Key.RightAlt)
             {
