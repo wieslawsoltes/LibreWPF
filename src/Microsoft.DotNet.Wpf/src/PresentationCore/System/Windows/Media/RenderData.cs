@@ -553,9 +553,87 @@ namespace System.Windows.Media
                 dependentResources[i] = ExportPortableDependentResource(_dependentResources[i]);
             }
 
+            bool hasContentBounds = WriteOpacityMaskBounds(renderData);
             snapshot = new PortableRenderDataSnapshot(renderData, dependentResources);
-            _portableRenderDataSnapshot = snapshot;
+
+            // The bounds follow the resources, which can change without a new record.
+            _portableRenderDataSnapshot = hasContentBounds ? null : snapshot;
             return true;
+        }
+
+        /// <summary>
+        /// PushOpacityMask is recorded without bounds: the native renderer finds those of the masked content while it
+        /// draws. A portable renderer does not, so every mask in the copied records gets them here, in the space of the
+        /// mask, as x, y, width and height.
+        /// </summary>
+        /// <returns> 'true' if the records contain a mask </returns>
+        private unsafe bool WriteOpacityMaskBounds(byte[] renderData)
+        {
+            bool found = false;
+            for (int offset = 0; offset < renderData.Length; )
+            {
+                RecordHeader header = MemoryMarshal.Read<RecordHeader>(renderData.AsSpan(offset));
+                int content = offset + header.Size;
+                if (header.Id == MILCMD.MilPushOpacityMask)
+                {
+                    found = true;
+                    var masked = new RenderData { _dependentResources = _dependentResources };
+                    masked._curOffset = FindEndOfScope(renderData, content) - content;
+                    masked._buffer = renderData.AsSpan(content, masked._curOffset).ToArray();
+                    Rect bounds = masked.GetContentBounds(new BoundsDrawingContextWalker());
+                    if (!bounds.IsEmpty)
+                    {
+                        Span<float> record = MemoryMarshal.Cast<byte, float>(
+                            renderData.AsSpan(offset + sizeof(RecordHeader), 4 * sizeof(float)));
+                        record[0] = (float)bounds.X;
+                        record[1] = (float)bounds.Y;
+                        record[2] = (float)bounds.Width;
+                        record[3] = (float)bounds.Height;
+                    }
+                }
+
+                offset = content;
+            }
+
+            return found;
+        }
+
+        /// <summary>
+        /// Returns the offset of the Pop that closes the scope whose content starts at the given record, or the end of
+        /// the records.
+        /// </summary>
+        private static int FindEndOfScope(byte[] renderData, int offset)
+        {
+            for (int depth = 0; offset < renderData.Length; )
+            {
+                RecordHeader header = MemoryMarshal.Read<RecordHeader>(renderData.AsSpan(offset));
+                switch (header.Id)
+                {
+                    case MILCMD.MilPop:
+                        if (depth-- == 0)
+                        {
+                            return offset;
+                        }
+
+                        break;
+
+                    case MILCMD.MilPushClip:
+                    case MILCMD.MilPushOpacityMask:
+                    case MILCMD.MilPushOpacity:
+                    case MILCMD.MilPushOpacityAnimate:
+                    case MILCMD.MilPushTransform:
+                    case MILCMD.MilPushGuidelineSet:
+                    case MILCMD.MilPushGuidelineY1:
+                    case MILCMD.MilPushGuidelineY2:
+                    case MILCMD.MilPushEffect:
+                        depth++;
+                        break;
+                }
+
+                offset += header.Size;
+            }
+
+            return offset;
         }
 
         private void InvalidatePortableRenderDataSnapshot()
