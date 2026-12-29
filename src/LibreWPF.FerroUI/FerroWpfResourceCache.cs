@@ -1,4 +1,6 @@
 using System.Buffers;
+using System.Buffers.Binary;
+using System.IO;
 using System.Runtime.CompilerServices;
 using FerroUI.Host.Interop;
 using LibreWPF.Hosting;
@@ -7,8 +9,8 @@ using ProGPU.Wpf.Interop;
 namespace LibreWPF.FerroUI;
 
 /// <summary>
-/// Manages native FerroUI renderer resources (bitmaps, vector paths, shaped glyph runs)
-/// and converts <c>ProGPU.Wpf.Interop</c> descriptors into native handles with caching.
+/// Manages native FerroUI renderer resources (bitmaps, vector paths, loaded fonts, positioned glyph runs)
+/// and converts <c>ProGPU.Wpf.Interop</c> descriptors into native handles with caching and WriteableBitmap invalidation.
 /// </summary>
 public sealed class FerroWpfResourceCache : ILibreWpfResourceResolver, IDisposable
 {
@@ -16,7 +18,21 @@ public sealed class FerroWpfResourceCache : ILibreWpfResourceResolver, IDisposab
     private readonly Dictionary<object, CachedBitmap> _bitmaps = new(ReferenceEqualityComparer.Instance);
     private readonly Dictionary<object, FerroGeometry> _geometries = new(ReferenceEqualityComparer.Instance);
     private readonly Dictionary<object, FerroGlyphRun> _glyphRuns = new(ReferenceEqualityComparer.Instance);
+    private readonly Dictionary<object, FerroFont> _fontsByKey = new(ReferenceEqualityComparer.Instance);
+    private readonly Dictionary<(string Uri, uint FaceIndex), FerroFont> _fontsByUri = new();
+    private readonly Dictionary<string, FerroFont> _fontsByFamily = new(StringComparer.OrdinalIgnoreCase);
+    private readonly List<IDisposable> _pendingRetirements = new();
     private bool _disposed;
+
+    public void DrainPendingRetirements()
+    {
+        if (_pendingRetirements.Count == 0) return;
+        for (int i = 0; i < _pendingRetirements.Count; i++)
+        {
+            _pendingRetirements[i].Dispose();
+        }
+        _pendingRetirements.Clear();
+    }
 
     public FerroWpfResourceCache(FerroRenderer? renderer)
     {
@@ -63,12 +79,19 @@ public sealed class FerroWpfResourceCache : ILibreWpfResourceResolver, IDisposab
             return false;
         }
 
-        if (_bitmaps.TryGetValue(imageSource, out CachedBitmap cached) && !cached.Bitmap.IsDisposed)
+        if (_bitmaps.TryGetValue(imageSource, out CachedBitmap? cached) && cached is not null && !cached.Bitmap.IsDisposed)
         {
-            bitmapHandle = cached.Bitmap.Handle;
-            width = cached.Width;
-            height = cached.Height;
-            return true;
+            if (!cached.IsDirty)
+            {
+                bitmapHandle = cached.Bitmap.Handle;
+                width = cached.Width;
+                height = cached.Height;
+                return true;
+            }
+
+            _pendingRetirements.Add(cached.Bitmap);
+            cached.Subscription?.Dispose();
+            _bitmaps.Remove(imageSource);
         }
 
         if (imageSource is IPortableBitmapSourcePixelsSource pixelsSource &&
@@ -78,7 +101,13 @@ public sealed class FerroWpfResourceCache : ILibreWpfResourceResolver, IDisposab
             FerroBitmap created = UploadPortablePixels(_renderer, pixels);
             uint w = (uint)pixels.Width;
             uint h = (uint)pixels.Height;
-            _bitmaps[imageSource] = new CachedBitmap(created, w, h);
+            var entry = new CachedBitmap(created, w, h);
+            if (imageSource is IPortableInvalidationSource invSrc &&
+                invSrc.TrySubscribeInvalidated((_, _) => entry.IsDirty = true, out IDisposable sub))
+            {
+                entry.Subscription = sub;
+            }
+            _bitmaps[imageSource] = entry;
             bitmapHandle = created.Handle;
             width = w;
             height = h;
@@ -119,6 +148,12 @@ public sealed class FerroWpfResourceCache : ILibreWpfResourceResolver, IDisposab
             return false;
         }
 
+        if (_geometries.Count >= 65536)
+        {
+            foreach (FerroGeometry g in _geometries.Values) _pendingRetirements.Add(g);
+            _geometries.Clear();
+        }
+
         _geometries[geometryPath] = created;
         geometryHandle = created.Handle;
         return true;
@@ -145,10 +180,359 @@ public sealed class FerroWpfResourceCache : ILibreWpfResourceResolver, IDisposab
             return false;
         }
 
-        if (_glyphRuns.TryGetValue(glyphRun, out FerroGlyphRun? cached) && !cached.IsDisposed)
+        object cacheKey = glyphRun.GlyphIndices;
+        if (_glyphRuns.TryGetValue(cacheKey, out FerroGlyphRun? cached) && !cached.IsDisposed)
         {
             glyphRunHandle = cached.Handle;
             return true;
+        }
+
+        if (glyphRun.GlyphIndices is null || glyphRun.GlyphIndices.Length == 0)
+        {
+            return false;
+        }
+
+        FerroFont? font = ResolveFontForGlyphRun(
+            glyphRun.NativeFont,
+            glyphRun.FontUri,
+            glyphRun.FontFamilyNames,
+            glyphRun.IsBold,
+            glyphRun.IsItalic);
+        if (font is null)
+        {
+            return false;
+        }
+
+        float emSize = double.IsFinite(glyphRun.FontRenderingEmSize) && glyphRun.FontRenderingEmSize > 0
+            ? (float)glyphRun.FontRenderingEmSize
+            : 12f;
+
+        int count = glyphRun.GlyphIndices.Length;
+        float[]? rentedAdv = null;
+        float[]? rentedOff = null;
+        try
+        {
+            Span<float> advances = count <= 128
+                ? stackalloc float[count]
+                : (rentedAdv = ArrayPool<float>.Shared.Rent(count)).AsSpan(0, count);
+            Span<float> offStack = stackalloc float[256];
+            scoped Span<float> offsets = default;
+
+            if (glyphRun.AdvanceWidths is { Length: > 0 } advSrc)
+            {
+                for (int i = 0; i < count; i++)
+                {
+                    advances[i] = i < advSrc.Length && double.IsFinite(advSrc[i]) ? (float)advSrc[i] : 0f;
+                }
+            }
+            else if (glyphRun.GlyphPositions is { Length: > 0 } posSrc)
+            {
+                for (int i = 0; i < count; i++)
+                {
+                    if (i + 1 < posSrc.Length)
+                    {
+                        advances[i] = (float)(posSrc[i + 1].X - posSrc[i].X);
+                    }
+                    else
+                    {
+                        advances[i] = 0f;
+                    }
+                }
+            }
+            else
+            {
+                advances.Clear();
+            }
+
+            if (glyphRun.GlyphOffsets is { Length: > 0 } offSrc)
+            {
+                int offLen = count * 2;
+                offsets = offLen <= 256
+                    ? offStack[..offLen]
+                    : (rentedOff = ArrayPool<float>.Shared.Rent(offLen)).AsSpan(0, offLen);
+                for (int i = 0; i < count; i++)
+                {
+                    if (i < offSrc.Length)
+                    {
+                        offsets[i * 2] = (float)offSrc[i].X;
+                        offsets[i * 2 + 1] = -(float)offSrc[i].Y;
+                    }
+                    else
+                    {
+                        offsets[i * 2] = 0f;
+                        offsets[i * 2 + 1] = 0f;
+                    }
+                }
+            }
+
+            // Pass (0, 0) as baselineOrigin here because PortableVisualTreeWalker translates via DrawGlyphRun(handle, BaselineOrigin.X, BaselineOrigin.Y).
+            FerroGlyphRun created = _renderer.CreatePositionedGlyphRun(
+                font,
+                emSize,
+                glyphRun.GlyphIndices,
+                advances,
+                offsets,
+                originX: 0f,
+                originY: 0f);
+
+            if (_glyphRuns.Count >= 65536)
+            {
+                foreach (FerroGlyphRun r in _glyphRuns.Values) _pendingRetirements.Add(r);
+                _glyphRuns.Clear();
+            }
+
+            _glyphRuns[cacheKey] = created;
+            glyphRunHandle = created.Handle;
+            return true;
+        }
+        catch (FerroHostException)
+        {
+            return false;
+        }
+        finally
+        {
+            if (rentedAdv is not null) ArrayPool<float>.Shared.Return(rentedAdv);
+            if (rentedOff is not null) ArrayPool<float>.Shared.Return(rentedOff);
+        }
+    }
+
+    public bool TryResolveNativeGlyphRun(PortableNativeGlyphRun glyphRun, out ulong glyphRunHandle)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        glyphRunHandle = 0UL;
+
+        if (glyphRun is null || _renderer is null || _renderer.IsDisposed || glyphRun.GlyphIndices.Length == 0)
+        {
+            return false;
+        }
+
+        object cacheKey = glyphRun.GlyphIndices;
+        if (_glyphRuns.TryGetValue(cacheKey, out FerroGlyphRun? cached) && !cached.IsDisposed)
+        {
+            glyphRunHandle = cached.Handle;
+            return true;
+        }
+
+        FerroFont? font = ResolveFontForGlyphRun(
+            glyphRun.NativeFont,
+            glyphRun.FontUri,
+            glyphRun.FontFamilyNames,
+            glyphRun.IsBold,
+            glyphRun.IsItalic);
+        if (font is null)
+        {
+            return false;
+        }
+
+        float emSize = double.IsFinite(glyphRun.FontRenderingEmSize) && glyphRun.FontRenderingEmSize > 0
+            ? (float)glyphRun.FontRenderingEmSize
+            : 12f;
+
+        int count = glyphRun.GlyphIndices.Length;
+        float[]? rentedAdv = null;
+        float[]? rentedOff = null;
+        try
+        {
+            Span<float> advances = count <= 128
+                ? stackalloc float[count]
+                : (rentedAdv = ArrayPool<float>.Shared.Rent(count)).AsSpan(0, count);
+            Span<float> offStack = stackalloc float[256];
+            scoped Span<float> offsets = default;
+            var pos = glyphRun.GlyphPositions;
+            bool hasVert = false;
+            float baseX = pos.Length > 0 ? pos[0].X : 0f;
+            float baseY = pos.Length > 0 ? pos[0].Y : 0f;
+
+            for (int i = 0; i < count; i++)
+            {
+                if (i < pos.Length && MathF.Abs(pos[i].Y - baseY) > 0.01f) hasVert = true;
+                advances[i] = i + 1 < pos.Length ? pos[i + 1].X - pos[i].X : 0f;
+            }
+
+            if (hasVert)
+            {
+                int offLen = count * 2;
+                offsets = offLen <= 256
+                    ? offStack[..offLen]
+                    : (rentedOff = ArrayPool<float>.Shared.Rent(offLen)).AsSpan(0, offLen);
+                for (int i = 0; i < count; i++)
+                {
+                    offsets[i * 2] = 0f;
+                    offsets[i * 2 + 1] = i < pos.Length ? pos[i].Y - baseY : 0f;
+                }
+            }
+
+            FerroGlyphRun created = _renderer.CreatePositionedGlyphRun(
+                font,
+                emSize,
+                glyphRun.GlyphIndices,
+                advances,
+                offsets,
+                originX: baseX,
+                originY: baseY);
+
+            if (_glyphRuns.Count >= 65536)
+            {
+                foreach (FerroGlyphRun r in _glyphRuns.Values) _pendingRetirements.Add(r);
+                _glyphRuns.Clear();
+            }
+
+            _glyphRuns[cacheKey] = created;
+            glyphRunHandle = created.Handle;
+            return true;
+        }
+        catch (FerroHostException)
+        {
+            return false;
+        }
+        finally
+        {
+            if (rentedAdv is not null) ArrayPool<float>.Shared.Return(rentedAdv);
+            if (rentedOff is not null) ArrayPool<float>.Shared.Return(rentedOff);
+        }
+    }
+
+    private FerroFont? ResolveFontForGlyphRun(
+        object? nativeFont,
+        string? fontUri,
+        string[]? familyNames,
+        bool isBold,
+        bool isItalic)
+    {
+        if (_renderer is null || _renderer.IsDisposed)
+        {
+            return null;
+        }
+
+        if (nativeFont is FerroFont directFont && !directFont.IsDisposed)
+        {
+            return directFont;
+        }
+
+        if (nativeFont is PortableTextFont textFont && !textFont.Data.IsEmpty)
+        {
+            object cacheKey = System.Runtime.InteropServices.MemoryMarshal.TryGetArray(textFont.Data, out ArraySegment<byte> seg) && seg.Array is not null
+                ? seg.Array
+                : (object)textFont;
+            if (_fontsByKey.TryGetValue(cacheKey, out FerroFont? cached) && !cached.IsDisposed)
+            {
+                return cached;
+            }
+
+            try
+            {
+                FerroFont loaded = _renderer.LoadFontBytes(textFont.Data.Span, textFont.FaceIndex);
+                _fontsByKey[cacheKey] = loaded;
+                return loaded;
+            }
+            catch (FerroHostException)
+            {
+            }
+        }
+
+        if (!string.IsNullOrWhiteSpace(fontUri))
+        {
+            string uriPart = fontUri;
+            uint faceIndex = 0u;
+            int hashIdx = uriPart.IndexOf('#');
+            if (hashIdx >= 0)
+            {
+                string frag = uriPart[(hashIdx + 1)..];
+                if (uint.TryParse(frag, out uint parsedFace)) faceIndex = parsedFace;
+                uriPart = uriPart[..hashIdx];
+            }
+
+            var key = (uriPart, faceIndex);
+            if (_fontsByUri.TryGetValue(key, out FerroFont? cachedUri) && !cachedUri.IsDisposed)
+            {
+                return cachedUri;
+            }
+
+            string? localPath = null;
+            if (Uri.TryCreate(uriPart, UriKind.Absolute, out Uri? parsedUri) && parsedUri.IsFile)
+            {
+                localPath = parsedUri.LocalPath;
+            }
+            else if (File.Exists(uriPart))
+            {
+                localPath = uriPart;
+            }
+
+            if (localPath is not null && File.Exists(localPath))
+            {
+                try
+                {
+                    byte[] bytes = File.ReadAllBytes(localPath);
+                    FerroFont loaded = _renderer.LoadFontBytes(bytes, faceIndex);
+                    _fontsByUri[key] = loaded;
+                    return loaded;
+                }
+                catch
+                {
+                }
+            }
+        }
+
+        // System font fallback by family name + weight/slant.
+        string styleKey = $"{(familyNames is { Length: > 0 } ? familyNames[0] : "")}|{(isBold ? 1 : 0)}|{(isItalic ? 1 : 0)}";
+        if (_fontsByFamily.TryGetValue(styleKey, out FerroFont? cachedFam) && !cachedFam.IsDisposed)
+        {
+            return cachedFam;
+        }
+
+        if (TryFindSystemFontBytes(familyNames, isBold, isItalic, out byte[]? sysBytes, out uint sysFace) && sysBytes is not null)
+        {
+            try
+            {
+                FerroFont loaded = _renderer.LoadFontBytes(sysBytes, sysFace);
+                _fontsByFamily[styleKey] = loaded;
+                return loaded;
+            }
+            catch
+            {
+            }
+        }
+
+        return null;
+    }
+
+    private static bool TryFindSystemFontBytes(string[]? families, bool isBold, bool isItalic, out byte[]? bytes, out uint faceIndex)
+    {
+        bytes = null;
+        faceIndex = 0u;
+        string[] candidates = OperatingSystem.IsMacOS()
+            ? [
+                isBold ? "/System/Library/Fonts/Supplemental/Arial Bold.ttf" : "/System/Library/Fonts/Supplemental/Arial.ttf",
+                "/System/Library/Fonts/SFNS.ttf",
+                "/System/Library/Fonts/Helvetica.ttc",
+                "/Library/Fonts/Arial.ttf",
+              ]
+            : OperatingSystem.IsWindows()
+                ? [
+                    isBold ? @"C:\Windows\Fonts\segoeuib.ttf" : @"C:\Windows\Fonts\segoeui.ttf",
+                    isBold ? @"C:\Windows\Fonts\arialbd.ttf" : @"C:\Windows\Fonts\arial.ttf",
+                  ]
+                : [
+                    isBold ? "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf" : "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+                    "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
+                    "/usr/share/fonts/TTF/DejaVuSans.ttf",
+                  ];
+
+        _ = families;
+        _ = isItalic;
+        for (int i = 0; i < candidates.Length; i++)
+        {
+            if (File.Exists(candidates[i]))
+            {
+                try
+                {
+                    bytes = File.ReadAllBytes(candidates[i]);
+                    return true;
+                }
+                catch
+                {
+                }
+            }
         }
 
         return false;
@@ -181,8 +565,7 @@ public sealed class FerroWpfResourceCache : ILibreWpfResourceResolver, IDisposab
     }
 
     /// <summary>
-    /// Converts WPF portable pixel formats (<c>Bgra32</c>, <c>Pbgra32</c>, <c>Bgr32</c>,
-    /// <c>Rgb24</c>, <c>Bgr24</c>, <c>Gray8</c>) into tightly packed RGBA8.
+    /// Converts WPF portable pixel formats into tightly packed straight RGBA8.
     /// </summary>
     public static void ConvertToRgba8(PortableBitmapSourcePixels src, Span<byte> dstRgba, int dstStride)
     {
@@ -190,6 +573,7 @@ public sealed class FerroWpfResourceCache : ILibreWpfResourceResolver, IDisposab
         int h = src.Height;
         int srcStride = src.Stride > 0 ? src.Stride : w * 4;
         ReadOnlySpan<byte> srcBytes = src.Pixels;
+        PortablePbgra32Color[] palette = src.Palette;
 
         for (int y = 0; y < h; y++)
         {
@@ -199,16 +583,43 @@ public sealed class FerroWpfResourceCache : ILibreWpfResourceResolver, IDisposab
             switch (src.Format)
             {
                 case PortablePixelDataFormat.Bgra32:
+                    for (int x = 0; x < w; x++)
+                    {
+                        int si = srcRow + x * 4;
+                        int di = dstRow + x * 4;
+                        if (si + 3 >= srcBytes.Length) break;
+                        dstRgba[di + 0] = srcBytes[si + 2];
+                        dstRgba[di + 1] = srcBytes[si + 1];
+                        dstRgba[di + 2] = srcBytes[si + 0];
+                        dstRgba[di + 3] = srcBytes[si + 3];
+                    }
+                    break;
+
                 case PortablePixelDataFormat.Pbgra32:
                     for (int x = 0; x < w; x++)
                     {
                         int si = srcRow + x * 4;
                         int di = dstRow + x * 4;
                         if (si + 3 >= srcBytes.Length) break;
-                        dstRgba[di + 0] = srcBytes[si + 2]; // R
-                        dstRgba[di + 1] = srcBytes[si + 1]; // G
-                        dstRgba[di + 2] = srcBytes[si + 0]; // B
-                        dstRgba[di + 3] = srcBytes[si + 3]; // A
+                        byte a = srcBytes[si + 3];
+                        if (a == 0)
+                        {
+                            dstRgba[di] = dstRgba[di + 1] = dstRgba[di + 2] = dstRgba[di + 3] = 0;
+                        }
+                        else if (a == 255)
+                        {
+                            dstRgba[di + 0] = srcBytes[si + 2];
+                            dstRgba[di + 1] = srcBytes[si + 1];
+                            dstRgba[di + 2] = srcBytes[si + 0];
+                            dstRgba[di + 3] = 255;
+                        }
+                        else
+                        {
+                            dstRgba[di + 0] = (byte)Math.Min(255, (srcBytes[si + 2] * 255 + (a >> 1)) / a);
+                            dstRgba[di + 1] = (byte)Math.Min(255, (srcBytes[si + 1] * 255 + (a >> 1)) / a);
+                            dstRgba[di + 2] = (byte)Math.Min(255, (srcBytes[si + 0] * 255 + (a >> 1)) / a);
+                            dstRgba[di + 3] = a;
+                        }
                     }
                     break;
 
@@ -251,6 +662,34 @@ public sealed class FerroWpfResourceCache : ILibreWpfResourceResolver, IDisposab
                     }
                     break;
 
+                case PortablePixelDataFormat.Bgr555:
+                    for (int x = 0; x < w; x++)
+                    {
+                        int si = srcRow + x * 2;
+                        int di = dstRow + x * 4;
+                        if (si + 1 >= srcBytes.Length) break;
+                        ushort v = BinaryPrimitives.ReadUInt16LittleEndian(srcBytes.Slice(si, 2));
+                        dstRgba[di + 0] = (byte)(((v >> 10) & 0x1F) * 255 / 31);
+                        dstRgba[di + 1] = (byte)(((v >> 5) & 0x1F) * 255 / 31);
+                        dstRgba[di + 2] = (byte)((v & 0x1F) * 255 / 31);
+                        dstRgba[di + 3] = 255;
+                    }
+                    break;
+
+                case PortablePixelDataFormat.Bgr565:
+                    for (int x = 0; x < w; x++)
+                    {
+                        int si = srcRow + x * 2;
+                        int di = dstRow + x * 4;
+                        if (si + 1 >= srcBytes.Length) break;
+                        ushort v = BinaryPrimitives.ReadUInt16LittleEndian(srcBytes.Slice(si, 2));
+                        dstRgba[di + 0] = (byte)(((v >> 11) & 0x1F) * 255 / 31);
+                        dstRgba[di + 1] = (byte)(((v >> 5) & 0x3F) * 255 / 63);
+                        dstRgba[di + 2] = (byte)((v & 0x1F) * 255 / 31);
+                        dstRgba[di + 3] = 255;
+                    }
+                    break;
+
                 case PortablePixelDataFormat.Gray8:
                     for (int x = 0; x < w; x++)
                     {
@@ -261,6 +700,185 @@ public sealed class FerroWpfResourceCache : ILibreWpfResourceResolver, IDisposab
                         dstRgba[di + 0] = g;
                         dstRgba[di + 1] = g;
                         dstRgba[di + 2] = g;
+                        dstRgba[di + 3] = 255;
+                    }
+                    break;
+
+                case PortablePixelDataFormat.Gray16:
+                    for (int x = 0; x < w; x++)
+                    {
+                        int si = srcRow + x * 2;
+                        int di = dstRow + x * 4;
+                        if (si + 1 >= srcBytes.Length) break;
+                        byte g = srcBytes[si + 1];
+                        dstRgba[di + 0] = g;
+                        dstRgba[di + 1] = g;
+                        dstRgba[di + 2] = g;
+                        dstRgba[di + 3] = 255;
+                    }
+                    break;
+
+                case PortablePixelDataFormat.BlackWhite:
+                    for (int x = 0; x < w; x++)
+                    {
+                        int si = srcRow + (x >> 3);
+                        int di = dstRow + x * 4;
+                        if (si >= srcBytes.Length) break;
+                        byte g = ((srcBytes[si] >> (7 - (x & 7))) & 1) != 0 ? (byte)255 : (byte)0;
+                        dstRgba[di + 0] = g;
+                        dstRgba[di + 1] = g;
+                        dstRgba[di + 2] = g;
+                        dstRgba[di + 3] = 255;
+                    }
+                    break;
+
+                case PortablePixelDataFormat.Gray2:
+                    for (int x = 0; x < w; x++)
+                    {
+                        int si = srcRow + (x >> 2);
+                        int di = dstRow + x * 4;
+                        if (si >= srcBytes.Length) break;
+                        byte g = (byte)(((srcBytes[si] >> (6 - ((x & 3) << 1))) & 0x3) * 85);
+                        dstRgba[di + 0] = g;
+                        dstRgba[di + 1] = g;
+                        dstRgba[di + 2] = g;
+                        dstRgba[di + 3] = 255;
+                    }
+                    break;
+
+                case PortablePixelDataFormat.Gray4:
+                    for (int x = 0; x < w; x++)
+                    {
+                        int si = srcRow + (x >> 1);
+                        int di = dstRow + x * 4;
+                        if (si >= srcBytes.Length) break;
+                        byte g = (byte)(((srcBytes[si] >> (4 - ((x & 1) << 2))) & 0xF) * 17);
+                        dstRgba[di + 0] = g;
+                        dstRgba[di + 1] = g;
+                        dstRgba[di + 2] = g;
+                        dstRgba[di + 3] = 255;
+                    }
+                    break;
+
+                case PortablePixelDataFormat.Indexed8:
+                    for (int x = 0; x < w; x++)
+                    {
+                        int si = srcRow + x;
+                        int di = dstRow + x * 4;
+                        if (si >= srcBytes.Length) break;
+                        WritePalettePixel(palette, srcBytes[si], dstRgba, di);
+                    }
+                    break;
+
+                case PortablePixelDataFormat.Indexed4:
+                    for (int x = 0; x < w; x++)
+                    {
+                        int si = srcRow + (x >> 1);
+                        int di = dstRow + x * 4;
+                        if (si >= srcBytes.Length) break;
+                        int idx = (srcBytes[si] >> (4 - ((x & 1) << 2))) & 0xF;
+                        WritePalettePixel(palette, idx, dstRgba, di);
+                    }
+                    break;
+
+                case PortablePixelDataFormat.Indexed2:
+                    for (int x = 0; x < w; x++)
+                    {
+                        int si = srcRow + (x >> 2);
+                        int di = dstRow + x * 4;
+                        if (si >= srcBytes.Length) break;
+                        int idx = (srcBytes[si] >> (6 - ((x & 3) << 1))) & 0x3;
+                        WritePalettePixel(palette, idx, dstRgba, di);
+                    }
+                    break;
+
+                case PortablePixelDataFormat.Indexed1:
+                    for (int x = 0; x < w; x++)
+                    {
+                        int si = srcRow + (x >> 3);
+                        int di = dstRow + x * 4;
+                        if (si >= srcBytes.Length) break;
+                        int idx = (srcBytes[si] >> (7 - (x & 7))) & 1;
+                        WritePalettePixel(palette, idx, dstRgba, di);
+                    }
+                    break;
+
+                case PortablePixelDataFormat.Rgba64:
+                case PortablePixelDataFormat.Prgba64:
+                    for (int x = 0; x < w; x++)
+                    {
+                        int si = srcRow + x * 8;
+                        int di = dstRow + x * 4;
+                        if (si + 7 >= srcBytes.Length) break;
+                        dstRgba[di + 0] = srcBytes[si + 1];
+                        dstRgba[di + 1] = srcBytes[si + 3];
+                        dstRgba[di + 2] = srcBytes[si + 5];
+                        dstRgba[di + 3] = srcBytes[si + 7];
+                    }
+                    break;
+
+                case PortablePixelDataFormat.Rgb48:
+                    for (int x = 0; x < w; x++)
+                    {
+                        int si = srcRow + x * 6;
+                        int di = dstRow + x * 4;
+                        if (si + 5 >= srcBytes.Length) break;
+                        dstRgba[di + 0] = srcBytes[si + 1];
+                        dstRgba[di + 1] = srcBytes[si + 3];
+                        dstRgba[di + 2] = srcBytes[si + 5];
+                        dstRgba[di + 3] = 255;
+                    }
+                    break;
+
+                case PortablePixelDataFormat.Gray32Float:
+                    for (int x = 0; x < w; x++)
+                    {
+                        int si = srcRow + x * 4;
+                        int di = dstRow + x * 4;
+                        if (si + 3 >= srcBytes.Length) break;
+                        float fv = BitConverter.Int32BitsToSingle(BinaryPrimitives.ReadInt32LittleEndian(srcBytes.Slice(si, 4)));
+                        byte g = (byte)Math.Clamp((int)MathF.Round(fv * 255f), 0, 255);
+                        dstRgba[di + 0] = g;
+                        dstRgba[di + 1] = g;
+                        dstRgba[di + 2] = g;
+                        dstRgba[di + 3] = 255;
+                    }
+                    break;
+
+                case PortablePixelDataFormat.Rgba128Float:
+                case PortablePixelDataFormat.Prgba128Float:
+                case PortablePixelDataFormat.Rgb128Float:
+                    for (int x = 0; x < w; x++)
+                    {
+                        int si = srcRow + x * 16;
+                        int di = dstRow + x * 4;
+                        if (si + 15 >= srcBytes.Length) break;
+                        float r = BitConverter.Int32BitsToSingle(BinaryPrimitives.ReadInt32LittleEndian(srcBytes.Slice(si, 4)));
+                        float g = BitConverter.Int32BitsToSingle(BinaryPrimitives.ReadInt32LittleEndian(srcBytes.Slice(si + 4, 4)));
+                        float b = BitConverter.Int32BitsToSingle(BinaryPrimitives.ReadInt32LittleEndian(srcBytes.Slice(si + 8, 4)));
+                        float a = src.Format == PortablePixelDataFormat.Rgb128Float
+                            ? 1f
+                            : BitConverter.Int32BitsToSingle(BinaryPrimitives.ReadInt32LittleEndian(srcBytes.Slice(si + 12, 4)));
+                        dstRgba[di + 0] = (byte)Math.Clamp((int)MathF.Round(r * 255f), 0, 255);
+                        dstRgba[di + 1] = (byte)Math.Clamp((int)MathF.Round(g * 255f), 0, 255);
+                        dstRgba[di + 2] = (byte)Math.Clamp((int)MathF.Round(b * 255f), 0, 255);
+                        dstRgba[di + 3] = (byte)Math.Clamp((int)MathF.Round(a * 255f), 0, 255);
+                    }
+                    break;
+
+                case PortablePixelDataFormat.Cmyk32:
+                    for (int x = 0; x < w; x++)
+                    {
+                        int si = srcRow + x * 4;
+                        int di = dstRow + x * 4;
+                        if (si + 3 >= srcBytes.Length) break;
+                        float c = srcBytes[si + 0] / 255f;
+                        float m = srcBytes[si + 1] / 255f;
+                        float yy = srcBytes[si + 2] / 255f;
+                        float k = srcBytes[si + 3] / 255f;
+                        dstRgba[di + 0] = (byte)Math.Clamp((int)MathF.Round((1f - c) * (1f - k) * 255f), 0, 255);
+                        dstRgba[di + 1] = (byte)Math.Clamp((int)MathF.Round((1f - m) * (1f - k) * 255f), 0, 255);
+                        dstRgba[di + 2] = (byte)Math.Clamp((int)MathF.Round((1f - yy) * (1f - k) * 255f), 0, 255);
                         dstRgba[di + 3] = 255;
                     }
                     break;
@@ -278,6 +896,23 @@ public sealed class FerroWpfResourceCache : ILibreWpfResourceResolver, IDisposab
                     }
                     break;
             }
+        }
+    }
+
+    private static void WritePalettePixel(PortablePbgra32Color[] palette, int idx, Span<byte> dstRgba, int di)
+    {
+        if ((uint)idx < (uint)palette.Length)
+        {
+            PortablePbgra32Color c = palette[idx];
+            dstRgba[di + 0] = c.R;
+            dstRgba[di + 1] = c.G;
+            dstRgba[di + 2] = c.B;
+            dstRgba[di + 3] = c.A;
+        }
+        else
+        {
+            dstRgba[di] = dstRgba[di + 1] = dstRgba[di + 2] = 0;
+            dstRgba[di + 3] = 255;
         }
     }
 
@@ -427,8 +1062,10 @@ public sealed class FerroWpfResourceCache : ILibreWpfResourceResolver, IDisposab
         }
 
         _disposed = true;
+        DrainPendingRetirements();
         foreach (CachedBitmap entry in _bitmaps.Values)
         {
+            entry.Subscription?.Dispose();
             entry.Bitmap.Dispose();
         }
         _bitmaps.Clear();
@@ -444,7 +1081,32 @@ public sealed class FerroWpfResourceCache : ILibreWpfResourceResolver, IDisposab
             run.Dispose();
         }
         _glyphRuns.Clear();
+
+        foreach (FerroFont font in _fontsByKey.Values)
+        {
+            font.Dispose();
+        }
+        _fontsByKey.Clear();
+
+        foreach (FerroFont font in _fontsByUri.Values)
+        {
+            font.Dispose();
+        }
+        _fontsByUri.Clear();
+
+        foreach (FerroFont font in _fontsByFamily.Values)
+        {
+            font.Dispose();
+        }
+        _fontsByFamily.Clear();
     }
 
-    private readonly record struct CachedBitmap(FerroBitmap Bitmap, uint Width, uint Height);
+    private sealed class CachedBitmap(FerroBitmap bitmap, uint width, uint height)
+    {
+        public FerroBitmap Bitmap { get; } = bitmap;
+        public uint Width { get; } = width;
+        public uint Height { get; } = height;
+        public volatile bool IsDirty;
+        public IDisposable? Subscription;
+    }
 }

@@ -187,6 +187,10 @@ public interface ILibreWpfDrawingSink : IDisposable
 
     void ClearClipRect(uint visualId);
 
+    void SetClipGeometry(uint visualId, ulong geometryHandle) { }
+
+    void ClearClipGeometry(uint visualId) { }
+
     void SetSolidColor(uint visualId, uint rgba8);
 
     void SetTag(uint visualId, ulong userTag);
@@ -279,6 +283,90 @@ public interface ILibreWpfDrawingSink : IDisposable
         float y1,
         ReadOnlySpan<LibreWpfGradientStop> stops);
 
+    void DrawRadialGradientRectangle(
+        float x,
+        float y,
+        float width,
+        float height,
+        float radiusX,
+        float radiusY,
+        float centerX,
+        float centerY,
+        float originX,
+        float originY,
+        float gradRadiusX,
+        float gradRadiusY,
+        ReadOnlySpan<LibreWpfGradientStop> stops,
+        uint spread = 0u)
+    {
+        if (!stops.IsEmpty)
+        {
+            DrawRectangle(x, y, width, height, stops[0].Rgba8, 0u, 0f, radiusX, radiusY);
+        }
+    }
+
+    void DrawLinearGradientGeometry(
+        ulong geometryHandle,
+        float x0,
+        float y0,
+        float x1,
+        float y1,
+        ReadOnlySpan<LibreWpfGradientStop> stops,
+        uint spread = 0u)
+    {
+        if (!stops.IsEmpty)
+        {
+            DrawGeometry(geometryHandle, stops[0].Rgba8, 0u, 0f);
+        }
+    }
+
+    void DrawRadialGradientGeometry(
+        ulong geometryHandle,
+        float centerX,
+        float centerY,
+        float originX,
+        float originY,
+        float gradRadiusX,
+        float gradRadiusY,
+        ReadOnlySpan<LibreWpfGradientStop> stops,
+        uint spread = 0u)
+    {
+        if (!stops.IsEmpty)
+        {
+            DrawGeometry(geometryHandle, stops[0].Rgba8, 0u, 0f);
+        }
+    }
+
+    void DrawStrokeGeometryExt(
+        ulong geometryHandle,
+        uint strokeRgba8,
+        float strokeWidth,
+        LibreWpfLineCap cap,
+        uint join,
+        float miterLimit,
+        float dashOffset,
+        ReadOnlySpan<float> dashes)
+        => DrawGeometry(geometryHandle, 0u, strokeRgba8, strokeWidth);
+
+    void DrawRoundedRectExt(
+        float x,
+        float y,
+        float width,
+        float height,
+        float topLeftRadius,
+        float topRightRadius,
+        float bottomRightRadius,
+        float bottomLeftRadius,
+        uint fillRgba8,
+        uint strokeRgba8,
+        float strokeWidth,
+        LibreWpfLineCap cap,
+        uint join,
+        float miterLimit,
+        float dashOffset,
+        ReadOnlySpan<float> dashes)
+        => DrawRectangle(x, y, width, height, fillRgba8, strokeRgba8, strokeWidth, topLeftRadius, topLeftRadius);
+
     void DrawUiQuads(ReadOnlySpan<LibreWpfHostUiQuad> quads);
 
     // State stack operations
@@ -289,6 +377,28 @@ public interface ILibreWpfDrawingSink : IDisposable
     void PushTransform(float m11, float m12, float m21, float m22, float m31, float m32);
 
     void PushOpacity(float opacity);
+
+    void PushOpacityMaskGradient(
+        float boundsX,
+        float boundsY,
+        float boundsWidth,
+        float boundsHeight,
+        float x0,
+        float y0,
+        float x1,
+        float y1,
+        ReadOnlySpan<LibreWpfGradientStop> stops,
+        uint spread = 0u)
+        => PushOpacity(1f);
+
+    void PushOpacityMaskBitmap(
+        ulong bitmapHandle,
+        float boundsX,
+        float boundsY,
+        float boundsWidth,
+        float boundsHeight,
+        float opacity = 1f)
+        => PushOpacity(opacity);
 
     void PushBlendMode(LibreWpfBlendMode blendMode);
 
@@ -306,6 +416,12 @@ public interface ILibreWpfResourceResolver
     bool TryResolveGeometry(PortableGeometryPath geometryPath, out ulong geometryHandle);
 
     bool TryResolveGlyphRun(PortableGlyphRun glyphRun, out ulong glyphRunHandle);
+
+    bool TryResolveNativeGlyphRun(PortableNativeGlyphRun glyphRun, out ulong glyphRunHandle)
+    {
+        glyphRunHandle = 0UL;
+        return false;
+    }
 }
 
 /// <summary>

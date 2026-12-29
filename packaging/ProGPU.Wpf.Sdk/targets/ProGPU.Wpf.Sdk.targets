@@ -309,8 +309,14 @@
     <PackageReference Include="LibreWPF.FerroUI" VersionOverride="$(LibreWpfFerroUiPackageVersion)" />
   </ItemGroup>
 
+  <PropertyGroup Condition="'$(ProGpuWpfUsePortableFrameworkReferences)' == 'true' And '$(_LibreWpfIsFerroUiBackend)' == 'true' And '$(LibreWpfFerroUiProjectPath)' != ''">
+    <_LibreWpfFerroUiInteropProjectPath Condition="'$(LibreWpfFerroUiInteropProjectPath)' != ''">$(LibreWpfFerroUiInteropProjectPath)</_LibreWpfFerroUiInteropProjectPath>
+    <_LibreWpfFerroUiInteropProjectPath Condition="'$(_LibreWpfFerroUiInteropProjectPath)' == ''">$([System.IO.Path]::GetFullPath('$([System.IO.Path]::GetDirectoryName('$(LibreWpfFerroUiProjectPath)'))/../ProGPU.Wpf.Interop/ProGPU.Wpf.Interop.csproj'))</_LibreWpfFerroUiInteropProjectPath>
+  </PropertyGroup>
+
   <ItemGroup Condition="'$(ProGpuWpfUsePortableFrameworkReferences)' == 'true' And '$(_LibreWpfIsFerroUiBackend)' == 'true' And '$(LibreWpfFerroUiProjectPath)' != ''">
     <ProjectReference Include="$(LibreWpfFerroUiProjectPath)" />
+    <ProjectReference Include="$(_LibreWpfFerroUiInteropProjectPath)" Condition="Exists('$(_LibreWpfFerroUiInteropProjectPath)')" />
   </ItemGroup>
 
   <ItemGroup Condition="'$(ProGpuWpfUsePortableFrameworkReferences)' == 'true' And '$(ProGpuWpfReferenceMode)' == 'LocalArtifacts' And '$(_ProGpuWpfManagedReferenceRoot)' != ''">
@@ -451,6 +457,7 @@
       <_ProGpuWpfSdkMutablePackageOutput Include="$(TargetDir)ProGPU.Wpf.Interop.dll" />
       <_ProGpuWpfSdkMutablePackageOutput Include="$(TargetDir)LibreWPF.Hosting.dll" />
       <_ProGpuWpfSdkMutablePackageOutput Include="$(TargetDir)LibreWPF.FerroUI.dll" />
+      <_ProGpuWpfSdkMutablePackageOutput Remove="$(TargetDir)ProGPU.Wpf.Interop.dll;$(TargetDir)LibreWPF.Hosting.dll;$(TargetDir)LibreWPF.FerroUI.dll" Condition="'$(LibreWpfFerroUiProjectPath)' != ''" />
       <_ProGpuWpfSdkMutablePackageOutput Include="$(TargetDir)ProGPU.Backend.dll" />
       <_ProGpuWpfSdkMutablePackageOutput Include="$(TargetDir)ProGPU.Backend.Native.dll" />
       <_ProGpuWpfSdkMutablePackageOutput Include="$(TargetDir)ProGPU.DirectX.dll" />

@@ -165,6 +165,8 @@ public sealed class FerroWpfCompositionTarget : ILibreWpfCompositionTarget, ILib
             _writer.Flush(_compositor, _target);
         }
 
+        _resources.DrainPendingRetirements();
+
         FerroHostFrameStats nativeStats = _compositor.RenderFrame(_target, timestampSec);
         _lastFrameStats = new LibreWpfFrameStats(
             nativeStats.DirtyRectCount,
@@ -374,6 +376,12 @@ public sealed class FerroWpfCompositionTarget : ILibreWpfCompositionTarget, ILib
     public void ClearClipRect(uint visualId) => _writer.ClearClipRect(visualId);
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public void SetClipGeometry(uint visualId, ulong geometryHandle) => _writer.SetClipGeometry(visualId, geometryHandle);
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public void ClearClipGeometry(uint visualId) => _writer.ClearClipGeometry(visualId);
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void SetSolidColor(uint visualId, uint rgba8) => _writer.SetSolidColor(visualId, rgba8);
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -490,6 +498,98 @@ public sealed class FerroWpfCompositionTarget : ILibreWpfCompositionTarget, ILib
         _writer.DrawLinearGradientRect(x, y, width, height, radiusX, radiusY, x0, y0, x1, y1, nativeStops);
     }
 
+    public void DrawRadialGradientRectangle(
+        float x,
+        float y,
+        float width,
+        float height,
+        float radiusX,
+        float radiusY,
+        float centerX,
+        float centerY,
+        float originX,
+        float originY,
+        float gradRadiusX,
+        float gradRadiusY,
+        ReadOnlySpan<LibreWpfGradientStop> stops,
+        uint spread = 0u)
+    {
+        ReadOnlySpan<FerroHostGradientStop> nativeStops =
+            MemoryMarshal.Cast<LibreWpfGradientStop, FerroHostGradientStop>(stops);
+        _writer.DrawRadialGradientRect(
+            x, y, width, height, radiusX, radiusY,
+            centerX, centerY, originX, originY, gradRadiusX, gradRadiusY,
+            nativeStops, (FerroHostGradientSpread)spread);
+    }
+
+    public void DrawLinearGradientGeometry(
+        ulong geometryHandle,
+        float x0,
+        float y0,
+        float x1,
+        float y1,
+        ReadOnlySpan<LibreWpfGradientStop> stops,
+        uint spread = 0u)
+    {
+        ReadOnlySpan<FerroHostGradientStop> nativeStops =
+            MemoryMarshal.Cast<LibreWpfGradientStop, FerroHostGradientStop>(stops);
+        _writer.DrawLinearGradientGeometry(geometryHandle, x0, y0, x1, y1, nativeStops, (FerroHostGradientSpread)spread);
+    }
+
+    public void DrawRadialGradientGeometry(
+        ulong geometryHandle,
+        float centerX,
+        float centerY,
+        float originX,
+        float originY,
+        float gradRadiusX,
+        float gradRadiusY,
+        ReadOnlySpan<LibreWpfGradientStop> stops,
+        uint spread = 0u)
+    {
+        ReadOnlySpan<FerroHostGradientStop> nativeStops =
+            MemoryMarshal.Cast<LibreWpfGradientStop, FerroHostGradientStop>(stops);
+        _writer.DrawRadialGradientGeometry(
+            geometryHandle, centerX, centerY, originX, originY, gradRadiusX, gradRadiusY,
+            nativeStops, (FerroHostGradientSpread)spread);
+    }
+
+    public void DrawStrokeGeometryExt(
+        ulong geometryHandle,
+        uint strokeRgba8,
+        float strokeWidth,
+        LibreWpfLineCap cap,
+        uint join,
+        float miterLimit,
+        float dashOffset,
+        ReadOnlySpan<float> dashes)
+        => _writer.DrawStrokeGeometryExt(
+            geometryHandle, strokeRgba8, strokeWidth,
+            (FerroHostLineCap)(uint)cap, (FerroHostLineJoin)join, miterLimit, dashOffset, dashes);
+
+    public void DrawRoundedRectExt(
+        float x,
+        float y,
+        float width,
+        float height,
+        float topLeftRadius,
+        float topRightRadius,
+        float bottomRightRadius,
+        float bottomLeftRadius,
+        uint fillRgba8,
+        uint strokeRgba8,
+        float strokeWidth,
+        LibreWpfLineCap cap,
+        uint join,
+        float miterLimit,
+        float dashOffset,
+        ReadOnlySpan<float> dashes)
+        => _writer.DrawRoundedRectExt(
+            x, y, width, height,
+            topLeftRadius, topRightRadius, bottomRightRadius, bottomLeftRadius,
+            fillRgba8, strokeRgba8, strokeWidth,
+            (FerroHostLineCap)(uint)cap, (FerroHostLineJoin)join, miterLimit, dashOffset, dashes);
+
     public void DrawUiQuads(ReadOnlySpan<LibreWpfHostUiQuad> quads)
     {
         // Zero-copy cast: both structs are 120-byte sequential layouts matching UiQuad bit-for-bit.
@@ -511,6 +611,35 @@ public sealed class FerroWpfCompositionTarget : ILibreWpfCompositionTarget, ILib
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void PushOpacity(float opacity) => _writer.PushOpacity(opacity);
+
+    public void PushOpacityMaskGradient(
+        float boundsX,
+        float boundsY,
+        float boundsWidth,
+        float boundsHeight,
+        float x0,
+        float y0,
+        float x1,
+        float y1,
+        ReadOnlySpan<LibreWpfGradientStop> stops,
+        uint spread = 0u)
+    {
+        ReadOnlySpan<FerroHostGradientStop> nativeStops =
+            MemoryMarshal.Cast<LibreWpfGradientStop, FerroHostGradientStop>(stops);
+        _writer.PushOpacityMaskGradient(
+            boundsX, boundsY, boundsWidth, boundsHeight,
+            x0, y0, x1, y1, nativeStops, (FerroHostGradientSpread)spread);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public void PushOpacityMaskBitmap(
+        ulong bitmapHandle,
+        float boundsX,
+        float boundsY,
+        float boundsWidth,
+        float boundsHeight,
+        float opacity = 1f)
+        => _writer.PushOpacityMaskBitmap(bitmapHandle, boundsX, boundsY, boundsWidth, boundsHeight, opacity);
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void PushBlendMode(LibreWpfBlendMode blendMode)

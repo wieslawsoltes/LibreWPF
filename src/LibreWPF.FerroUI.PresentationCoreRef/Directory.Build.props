@@ -1,0 +1,3 @@
+<Project>
+  <!-- Isolated from repo-root Directory.Build.props so standalone FerroUI builds need no external/ProGPU checkout. -->
+</Project>

@@ -1,0 +1,30 @@
+<Project>
+  <PropertyGroup>
+    <LibreWpfBackend>FerroUI</LibreWpfBackend>
+    <LibreWpfWindowBackend Condition="'$(LibreWpfWindowBackend)' == ''">Auto</LibreWpfWindowBackend>
+    <LibreWpfRenderBackend Condition="'$(LibreWpfRenderBackend)' == ''">Auto</LibreWpfRenderBackend>
+    <LibreWpfFerroUiProjectPath>$(MSBuildThisFileDirectory)..\..\..\src\LibreWPF.FerroUI\LibreWPF.FerroUI.csproj</LibreWpfFerroUiProjectPath>
+    <ProGpuWpfManagedPackageVersion Condition="'$(ProGpuWpfManagedPackageVersion)' == ''">0.1.0-preview.74</ProGpuWpfManagedPackageVersion>
+  </PropertyGroup>
+
+  <Import Project="..\..\..\packaging\ProGPU.Wpf.Sdk\Sdk\Sdk.props" />
+
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework Condition="'$(TargetFramework)' == ''">net10.0-windows</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <AssemblyName>PerfLibreWpfFerroUI</AssemblyName>
+    <RootNamespace>PerfWpf</RootNamespace>
+    <DefineConstants>$(DefineConstants);LIBREWPF;LIBREWPF_BACKEND_FERROUI</DefineConstants>
+    <NuGetAudit>false</NuGetAudit>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Compile Include="..\Shared\*.cs" Link="Shared\%(Filename)%(Extension)" />
+    <Compile Include="..\PerfWpf\*.cs" Link="PerfWpf\%(Filename)%(Extension)" />
+    <Content Include="..\Assets\fonts\*" Link="fonts\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <Content Include="..\Assets\chat-assets\*" Link="chat-assets\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+  </ItemGroup>
+
+  <Import Project="..\..\..\packaging\ProGPU.Wpf.Sdk\Sdk\Sdk.targets" />
+</Project>

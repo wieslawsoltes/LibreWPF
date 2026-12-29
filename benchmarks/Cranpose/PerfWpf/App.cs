@@ -41,7 +41,9 @@ public static class Launch
         ChatFolder = BenchMetrics.ResolveAssetFolder("PERF_CHAT", "chat-assets");
 
         string framework =
-#if LIBREWPF
+#if LIBREWPF_BACKEND_FERROUI
+            "librewpf-ferroui";
+#elif LIBREWPF
             string.Equals(AppContext.GetData("LibreWPF.RequestedRendererMode") as string, "NativeMilWgpu", StringComparison.OrdinalIgnoreCase)
                 ? "librewpf-native"
                 : "librewpf";
@@ -124,6 +126,9 @@ public interface IPerfScreen
 public sealed class PerfApp : Application
 {
     private bool _running;
+#if LIBREWPF_BACKEND_FERROUI
+    private bool _screenshotCaptured;
+#endif
     private TimeSpan _lastRenderingTime = TimeSpan.MinValue;
     private IPerfScreen? _screen;
 
@@ -188,6 +193,26 @@ public sealed class PerfApp : Application
         int frame = Clock.Advance();
         _screen.OnAnimationFrame(frame);
 
+#if LIBREWPF_BACKEND_FERROUI
+        if (!_screenshotCaptured && frame >= 10)
+        {
+            string? shotPath = Environment.GetEnvironmentVariable("PERF_SCREENSHOT_PATH");
+            if (!string.IsNullOrWhiteSpace(shotPath))
+            {
+                _screenshotCaptured = true;
+                byte[] png = global::LibreWPF.FerroUI.FerroWpfPlatform.CurrentProvider?.TryEncodePrimaryWindowPng()
+                    ?? Array.Empty<byte>();
+                if (png.Length > 0)
+                {
+                    string? dir = Path.GetDirectoryName(shotPath);
+                    if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+                    File.WriteAllBytes(shotPath, png);
+                    Launch.Log($"PERF_SCREENSHOT {shotPath} ({png.Length} bytes)");
+                }
+            }
+        }
+#endif
+
         if (Launch.Metrics.OnFrame(frame, Launch.Log))
         {
             _running = false;
@@ -209,7 +234,7 @@ public static class Program
     [STAThread]
     public static int Main(string[] args)
     {
-#if LIBREWPF
+#if LIBREWPF && !LIBREWPF_BACKEND_FERROUI
         // On Windows, LibreWPF.Sdk defaults to Windows MIL unless NativeMilWgpu
         // or explicit portable activation is registered. When benchmarks explicitly
         // request ManagedPortable on Windows, activate the ProGPU portable host so

@@ -229,20 +229,36 @@ public sealed unsafe class FerroEventLoop : FerroHostHandleBase
             return Array.Empty<FerroHostScreenInfo>();
         }
 
-        var screens = new FerroHostScreenInfo[total];
         ulong h = Handle;
-        uint written = 0;
-        fixed (FerroHostScreenInfo* ptr = screens)
+        for (int attempt = 0; attempt < 3; attempt++)
         {
-            var status = (FerroHostStatus)Api->ScreensEnumerate(h, ptr, (uint)screens.Length, &written);
+            var screens = new FerroHostScreenInfo[total];
+            uint written = 0;
+            FerroHostStatus status;
+            fixed (FerroHostScreenInfo* ptr = screens)
+            {
+                status = (FerroHostStatus)Api->ScreensEnumerate(h, ptr, (uint)screens.Length, &written);
+            }
+
+            if (status == FerroHostStatus.Ok)
+            {
+                if ((int)written < screens.Length)
+                {
+                    Array.Resize(ref screens, (int)written);
+                }
+                return screens;
+            }
+
+            if (status == FerroHostStatus.BufferTooSmall && written > (uint)total)
+            {
+                total = (int)written;
+                continue;
+            }
+
             FerroHostLibraryLoader.ThrowIfFailed(status, Api, "screens_enumerate");
         }
 
-        if ((int)written < screens.Length)
-        {
-            Array.Resize(ref screens, (int)written);
-        }
-        return screens;
+        throw new FerroHostException(FerroHostStatus.BufferTooSmall, "screens_enumerate", "Monitor count changed concurrently.");
     }
 
     public string GetClipboardText()
@@ -312,6 +328,66 @@ public sealed unsafe class FerroEventLoop : FerroHostHandleBase
                 ArrayPool<byte>.Shared.Return(rented);
             }
         }
+    }
+
+    /// <summary>Loads raw TrueType/OpenType font bytes into a retained <see cref="FerroFont"/> handle.</summary>
+    public FerroFont LoadFontBytes(ReadOnlySpan<byte> fontBytes, uint faceIndex = 0u)
+    {
+        if (!FerroHostLibraryLoader.HasExtendedSlots(Api) || Api->FontLoadBytes == null)
+        {
+            throw new FerroHostException(FerroHostStatus.Unsupported, "font_load_bytes", "Loaded ferroui_host_capi predates font_load_bytes.");
+        }
+
+        ulong rendererHandle = Handle;
+        ulong fontHandle = 0;
+        fixed (byte* ptr = fontBytes)
+        {
+            var status = (FerroHostStatus)Api->FontLoadBytes(
+                rendererHandle, fontBytes.IsEmpty ? null : ptr, (uint)fontBytes.Length, faceIndex, &fontHandle);
+            FerroHostLibraryLoader.ThrowIfFailed(status, Api, "font_load_bytes");
+        }
+        return new FerroFont(Api, fontHandle);
+    }
+
+    /// <summary>
+    /// Creates a positioned <see cref="FerroGlyphRun"/> from explicit glyph IDs, advances, and optional (dx, dy) offsets.
+    /// </summary>
+    public FerroGlyphRun CreatePositionedGlyphRun(
+        FerroFont font,
+        float fontSize,
+        ReadOnlySpan<ushort> glyphIds,
+        ReadOnlySpan<float> advances = default,
+        ReadOnlySpan<float> offsetsXy = default,
+        float originX = 0f,
+        float originY = 0f)
+    {
+        ArgumentNullException.ThrowIfNull(font);
+        if (!FerroHostLibraryLoader.HasExtendedSlots(Api) || Api->GlyphRunCreatePositioned == null)
+        {
+            throw new FerroHostException(FerroHostStatus.Unsupported, "glyph_run_create_positioned", "Loaded ferroui_host_capi predates glyph_run_create_positioned.");
+        }
+
+        ulong rendererHandle = Handle;
+        ulong fontHandle = font.Handle;
+        ulong runHandle = 0;
+        fixed (ushort* gidPtr = glyphIds)
+        fixed (float* advPtr = advances)
+        fixed (float* offPtr = offsetsXy)
+        {
+            var status = (FerroHostStatus)Api->GlyphRunCreatePositioned(
+                rendererHandle,
+                fontHandle,
+                fontSize,
+                glyphIds.IsEmpty ? null : gidPtr,
+                advances.IsEmpty ? null : advPtr,
+                offsetsXy.IsEmpty ? null : offPtr,
+                (uint)glyphIds.Length,
+                originX,
+                originY,
+                &runHandle);
+            FerroHostLibraryLoader.ThrowIfFailed(status, Api, "glyph_run_create_positioned");
+        }
+        return new FerroGlyphRun(Api, runHandle);
     }
 }
 
@@ -429,6 +505,94 @@ public sealed unsafe class FerroWindow : FerroHostHandleBase
         var status = (FerroHostStatus)Api->WindowGetRawHandles(Handle, &handles);
         FerroHostLibraryLoader.ThrowIfFailed(status, Api, "window_get_raw_handles");
         return handles;
+    }
+
+    public void Activate()
+    {
+        if (!FerroHostLibraryLoader.HasExtendedSlots(Api) || Api->WindowActivate == null)
+        {
+            return;
+        }
+        FerroHostLibraryLoader.ThrowIfFailed((FerroHostStatus)Api->WindowActivate(Handle), Api, "window_activate");
+    }
+
+    public void SetImeActive(bool active)
+    {
+        if (!FerroHostLibraryLoader.HasExtendedSlots(Api) || Api->WindowSetImeActive == null)
+        {
+            return;
+        }
+        FerroHostLibraryLoader.ThrowIfFailed((FerroHostStatus)Api->WindowSetImeActive(Handle, active ? 1u : 0u), Api, "window_set_ime_active");
+    }
+
+    public void SetSizeConstraints(float minWidth, float minHeight, float maxWidth, float maxHeight)
+    {
+        if (!FerroHostLibraryLoader.HasExtendedSlots(Api) || Api->WindowSetSizeConstraints == null)
+        {
+            return;
+        }
+        FerroHostLibraryLoader.ThrowIfFailed(
+            (FerroHostStatus)Api->WindowSetSizeConstraints(Handle, minWidth, minHeight, maxWidth, maxHeight),
+            Api,
+            "window_set_size_constraints");
+    }
+
+    public void SetOpacity(float opacity)
+    {
+        if (!FerroHostLibraryLoader.HasExtendedSlots(Api) || Api->WindowSetOpacity == null)
+        {
+            return;
+        }
+        FerroHostLibraryLoader.ThrowIfFailed((FerroHostStatus)Api->WindowSetOpacity(Handle, opacity), Api, "window_set_opacity");
+    }
+
+    public void SetChromeFlags(FerroHostWindowFlags mask, FerroHostWindowFlags values)
+    {
+        if (!FerroHostLibraryLoader.HasExtendedSlots(Api) || Api->WindowSetChromeFlags == null)
+        {
+            return;
+        }
+        FerroHostLibraryLoader.ThrowIfFailed(
+            (FerroHostStatus)Api->WindowSetChromeFlags(Handle, (uint)mask, (uint)values),
+            Api,
+            "window_set_chrome_flags");
+    }
+
+    public void SetZOrder(FerroHostZOrderMode mode)
+    {
+        if (!FerroHostLibraryLoader.HasExtendedSlots(Api) || Api->WindowSetZOrder == null)
+        {
+            return;
+        }
+        FerroHostLibraryLoader.ThrowIfFailed((FerroHostStatus)Api->WindowSetZOrder(Handle, (uint)mode), Api, "window_set_z_order");
+    }
+
+    public void PointToScreen(float clientX, float clientY, out int screenX, out int screenY)
+    {
+        if (!FerroHostLibraryLoader.HasExtendedSlots(Api) || Api->WindowPointToScreen == null)
+        {
+            var metrics = GetMetrics();
+            float s = metrics.ScaleFactor > 0f ? metrics.ScaleFactor : 1f;
+            screenX = metrics.PosX + (int)MathF.Round(clientX * s);
+            screenY = metrics.PosY + (int)MathF.Round(clientY * s);
+            return;
+        }
+        int sx = 0, sy = 0;
+        FerroHostLibraryLoader.ThrowIfFailed(
+            (FerroHostStatus)Api->WindowPointToScreen(Handle, clientX, clientY, &sx, &sy),
+            Api,
+            "window_point_to_screen");
+        screenX = sx;
+        screenY = sy;
+    }
+
+    public void BeginMoveDrag()
+    {
+        if (!FerroHostLibraryLoader.HasExtendedSlots(Api) || Api->WindowBeginMoveDrag == null)
+        {
+            return;
+        }
+        FerroHostLibraryLoader.ThrowIfFailed((FerroHostStatus)Api->WindowBeginMoveDrag(Handle), Api, "window_begin_move_drag");
     }
 }
 
@@ -677,6 +841,66 @@ public sealed unsafe class FerroRenderer : FerroHostHandleBase
             }
         }
     }
+
+    /// <summary>Loads raw TrueType/OpenType font bytes into a retained <see cref="FerroFont"/> handle.</summary>
+    public FerroFont LoadFontBytes(ReadOnlySpan<byte> fontBytes, uint faceIndex = 0u)
+    {
+        if (!FerroHostLibraryLoader.HasExtendedSlots(Api) || Api->FontLoadBytes == null)
+        {
+            throw new FerroHostException(FerroHostStatus.Unsupported, "font_load_bytes", "Loaded ferroui_host_capi predates font_load_bytes.");
+        }
+
+        ulong rendererHandle = Handle;
+        ulong fontHandle = 0;
+        fixed (byte* ptr = fontBytes)
+        {
+            var status = (FerroHostStatus)Api->FontLoadBytes(
+                rendererHandle, fontBytes.IsEmpty ? null : ptr, (uint)fontBytes.Length, faceIndex, &fontHandle);
+            FerroHostLibraryLoader.ThrowIfFailed(status, Api, "font_load_bytes");
+        }
+        return new FerroFont(Api, fontHandle);
+    }
+
+    /// <summary>
+    /// Creates a positioned <see cref="FerroGlyphRun"/> from explicit glyph IDs, advances, and optional (dx, dy) offsets.
+    /// </summary>
+    public FerroGlyphRun CreatePositionedGlyphRun(
+        FerroFont font,
+        float fontSize,
+        ReadOnlySpan<ushort> glyphIds,
+        ReadOnlySpan<float> advances = default,
+        ReadOnlySpan<float> offsetsXy = default,
+        float originX = 0f,
+        float originY = 0f)
+    {
+        ArgumentNullException.ThrowIfNull(font);
+        if (!FerroHostLibraryLoader.HasExtendedSlots(Api) || Api->GlyphRunCreatePositioned == null)
+        {
+            throw new FerroHostException(FerroHostStatus.Unsupported, "glyph_run_create_positioned", "Loaded ferroui_host_capi predates glyph_run_create_positioned.");
+        }
+
+        ulong rendererHandle = Handle;
+        ulong fontHandle = font.Handle;
+        ulong runHandle = 0;
+        fixed (ushort* gidPtr = glyphIds)
+        fixed (float* advPtr = advances)
+        fixed (float* offPtr = offsetsXy)
+        {
+            var status = (FerroHostStatus)Api->GlyphRunCreatePositioned(
+                rendererHandle,
+                fontHandle,
+                fontSize,
+                glyphIds.IsEmpty ? null : gidPtr,
+                advances.IsEmpty ? null : advPtr,
+                offsetsXy.IsEmpty ? null : offPtr,
+                (uint)glyphIds.Length,
+                originX,
+                originY,
+                &runHandle);
+            FerroHostLibraryLoader.ThrowIfFailed(status, Api, "glyph_run_create_positioned");
+        }
+        return new FerroGlyphRun(Api, runHandle);
+    }
 }
 
 /// <summary>
@@ -875,16 +1099,24 @@ public sealed unsafe class FerroRenderTarget : FerroHostHandleBase
             return Array.Empty<byte>();
         }
 
-        byte[] png = new byte[required];
-        if (!TryEncodePng(png, out int actual))
+        for (int attempt = 0; attempt < 3; attempt++)
         {
-            throw new FerroHostException(FerroHostStatus.BufferTooSmall, "target_encode_png", "PNG buffer too small.");
+            byte[] png = new byte[required];
+            if (TryEncodePng(png, out int actual))
+            {
+                if (actual < png.Length)
+                {
+                    Array.Resize(ref png, actual);
+                }
+                return png;
+            }
+            if (actual <= required)
+            {
+                break;
+            }
+            required = actual;
         }
-        if (actual < png.Length)
-        {
-            Array.Resize(ref png, actual);
-        }
-        return png;
+        throw new FerroHostException(FerroHostStatus.BufferTooSmall, "target_encode_png", "PNG buffer too small.");
     }
 
     /// <summary>
@@ -945,6 +1177,14 @@ public sealed unsafe class FerroGeometry : FerroHostHandleBase
         var status = (FerroHostStatus)Api->GeometryGetBounds(Handle, &bounds);
         FerroHostLibraryLoader.ThrowIfFailed(status, Api, "geometry_get_bounds");
         return bounds;
+    }
+}
+
+/// <summary>High-level wrapper around a native loaded font typeface handle.</summary>
+public sealed unsafe class FerroFont : FerroHostHandleBase
+{
+    internal FerroFont(FerroHostApi* api, ulong handle) : base(api, handle)
+    {
     }
 }
 

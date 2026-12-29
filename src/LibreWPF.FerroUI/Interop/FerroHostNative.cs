@@ -144,7 +144,32 @@ public enum FerroHostWindowFlags : uint
     ShowInTaskbar = 1u << 5,
     ExtendClientArea = 1u << 6,
     HasPosition = 1u << 7,
+    Transparent = 1u << 8,
+    Popup = 1u << 9,
+    InputTransparent = 1u << 10,
+    NonActivating = 1u << 11,
     Default = Resizable | Minimizable | Maximizable | Visible | ShowInTaskbar,
+}
+
+public enum FerroHostZOrderMode : uint
+{
+    FrontActivate = 0,
+    FrontNoActivate = 1,
+    Back = 2,
+}
+
+public enum FerroHostLineJoin : uint
+{
+    Miter = 0,
+    Bevel = 1,
+    Round = 2,
+}
+
+public enum FerroHostGradientSpread : uint
+{
+    Pad = 0,
+    Reflect = 1,
+    Repeat = 2,
 }
 
 public enum FerroHostStandardCursor : uint
@@ -265,6 +290,7 @@ public enum FerroHostSceneOp : byte
     VisualSetBlurEffect = 0x11,
     VisualSetDropShadow = 0x12,
     TargetSetClearColor = 0x13,
+    VisualSetClipGeometry = 0x14,
 
     // Immediate / draw-list 2D ops (0x30..0x5F)
     DrawClear = 0x30,
@@ -277,6 +303,10 @@ public enum FerroHostSceneOp : byte
     DrawGlyphRun = 0x37,
     DrawLinearGradientRect = 0x38,
     DrawUiQuads = 0x39,
+    DrawRadialGradientRect = 0x3A,
+    DrawGradientGeometry = 0x3B,
+    DrawStrokeGeometryExt = 0x3C,
+    DrawRoundedRectExt = 0x3D,
 
     PushClipRect = 0x40,
     PushClipGeometry = 0x41,
@@ -284,6 +314,8 @@ public enum FerroHostSceneOp : byte
     PushOpacity = 0x43,
     PushBlendMode = 0x44,
     Pop = 0x45,
+    PushOpacityMaskGradient = 0x46,
+    PushOpacityMaskBitmap = 0x47,
 
     // Frame commit op (0x70)
     CommitAndRender = 0x70,
@@ -771,6 +803,19 @@ public unsafe struct FerroHostApi
     public delegate* unmanaged[Cdecl]<ulong, ulong, uint, uint, float, float, double, uint, int> AnimationStartScalar;
     public delegate* unmanaged[Cdecl]<ulong, ulong, uint, uint, float, float, float, float, float, float, int> AnimationStartSpring;
     public delegate* unmanaged[Cdecl]<ulong, ulong, uint, uint, int> AnimationStop;
+
+    // 52..61: Additive Windowing, Chrome, Font & Positioned GlyphRun Extensions
+    // (Appended after original 51 slots; callers verify `StructSize` before dereferencing.)
+    public delegate* unmanaged[Cdecl]<ulong, int> WindowActivate;
+    public delegate* unmanaged[Cdecl]<ulong, uint, int> WindowSetImeActive;
+    public delegate* unmanaged[Cdecl]<ulong, float, float, float, float, int> WindowSetSizeConstraints;
+    public delegate* unmanaged[Cdecl]<ulong, float, int> WindowSetOpacity;
+    public delegate* unmanaged[Cdecl]<ulong, uint, uint, int> WindowSetChromeFlags;
+    public delegate* unmanaged[Cdecl]<ulong, uint, int> WindowSetZOrder;
+    public delegate* unmanaged[Cdecl]<ulong, float, float, int*, int*, int> WindowPointToScreen;
+    public delegate* unmanaged[Cdecl]<ulong, int> WindowBeginMoveDrag;
+    public delegate* unmanaged[Cdecl]<ulong, byte*, uint, uint, ulong*, int> FontLoadBytes;
+    public delegate* unmanaged[Cdecl]<ulong, ulong, float, ushort*, float*, float*, uint, float, float, ulong*, int> GlyphRunCreatePositioned;
 }
 
 /// <summary>
@@ -1110,6 +1155,35 @@ public static unsafe class FerroHostLibraryLoader
         return true;
     }
 
+    /// <summary>
+    /// Resets cached probe/load state so subsequent <see cref="TryGetApi"/> or <see cref="TryLoad"/> calls
+    /// re-probe environment variables and search paths. Intended for test fixtures and dynamic reload scenarios.
+    /// </summary>
+    public static void Reset()
+    {
+        lock (s_gate)
+        {
+            s_api = null;
+            s_loadedPath = null;
+            s_lastLoadError = null;
+            s_attemptedAutoLoad = false;
+            nint oldHandle = s_libraryHandle;
+            s_libraryHandle = nint.Zero;
+            if (oldHandle != nint.Zero)
+            {
+                NativeLibrary.Free(oldHandle);
+            }
+        }
+    }
+
+    /// <summary>
+    /// Returns <see langword="true"/> when the loaded <see cref="FerroHostApi"/> table includes
+    /// the additive extension slots (slots 52..61) introduced in the full integration ABI.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static bool HasExtendedSlots(FerroHostApi* api)
+        => api != null && api->StructSize >= (uint)sizeof(FerroHostApi);
+
     private static bool BindHandleLocked(nint handle, string sourcePath, out string? error)
     {
         if (!NativeLibrary.TryGetExport(handle, "ferro_host_get_api", out nint exportPtr))
@@ -1125,10 +1199,15 @@ public static unsafe class FerroHostLibraryLoader
             return false;
         }
 
+        nint previousHandle = s_libraryHandle;
         s_libraryHandle = handle;
         s_api = table;
         s_loadedPath = sourcePath;
         s_lastLoadError = null;
+        if (previousHandle != nint.Zero && previousHandle != handle)
+        {
+            NativeLibrary.Free(previousHandle);
+        }
         error = null;
         return true;
     }
@@ -1147,10 +1226,17 @@ public static unsafe class FerroHostLibraryLoader
             return false;
         }
 
-        uint expectedSize = (uint)sizeof(FerroHostApi);
-        if (table->StructSize < expectedSize)
+        // Minimum v1.0 table: 2x uint32 header + 51 function pointers.
+        uint minV1Size = (uint)(8 + 51 * sizeof(nint));
+        if (table->StructSize < minV1Size)
         {
-            error = $"FerroHostApi struct size mismatch: expected >= {expectedSize}, got {table->StructSize}.";
+            error = $"FerroHostApi struct size mismatch: expected >= {minV1Size}, got {table->StructSize}.";
+            return false;
+        }
+
+        if (table->Capabilities == null || table->ReleaseAny == null || table->LastErrorUtf8 == null)
+        {
+            error = "FerroHostApi table contains null core function pointers.";
             return false;
         }
 
@@ -1163,6 +1249,22 @@ public static unsafe class FerroHostLibraryLoader
         string fileName = GetPlatformLibraryFileName();
         string rid = GetCurrentRid();
         string baseDir = AppContext.BaseDirectory;
+        string? muslRid = OperatingSystem.IsLinux()
+            ? $"linux-musl-{GetArchToken()}"
+            : null;
+
+        if (muslRid != null)
+        {
+            return
+            [
+                Path.Combine(baseDir, "runtimes", rid, "native", fileName),
+                Path.Combine(baseDir, "runtimes", muslRid, "native", fileName),
+                Path.Combine(baseDir, fileName),
+                Path.Combine(Environment.CurrentDirectory, "runtimes", rid, "native", fileName),
+                Path.Combine(Environment.CurrentDirectory, "runtimes", muslRid, "native", fileName),
+                Path.Combine(Environment.CurrentDirectory, fileName),
+            ];
+        }
 
         return
         [
@@ -1186,6 +1288,15 @@ public static unsafe class FerroHostLibraryLoader
         return "libferroui_host_capi.so";
     }
 
+    private static string GetArchToken() => RuntimeInformation.ProcessArchitecture switch
+    {
+        Architecture.X64 => "x64",
+        Architecture.Arm64 => "arm64",
+        Architecture.X86 => "x86",
+        Architecture.Arm => "arm",
+        _ => "x64",
+    };
+
     private static string GetCurrentRid()
     {
         string os = OperatingSystem.IsWindows()
@@ -1194,15 +1305,6 @@ public static unsafe class FerroHostLibraryLoader
                 ? "osx"
                 : "linux";
 
-        string arch = RuntimeInformation.ProcessArchitecture switch
-        {
-            Architecture.X64 => "x64",
-            Architecture.Arm64 => "arm64",
-            Architecture.X86 => "x86",
-            Architecture.Arm => "arm",
-            _ => "x64",
-        };
-
-        return $"{os}-{arch}";
+        return $"{os}-{GetArchToken()}";
     }
 }

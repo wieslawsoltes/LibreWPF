@@ -104,8 +104,11 @@ public sealed class FerroSceneWriter : IDisposable
                 (uint)totalBytes);
         }
 
-        _position = HeaderSize;
-        _opCount = 0;
+        if (status == FerroHostStatus.Ok)
+        {
+            _position = HeaderSize;
+            _opCount = 0;
+        }
         return status;
     }
 
@@ -305,6 +308,22 @@ public sealed class FerroSceneWriter : IDisposable
         int p = BeginFixedCommand(FerroHostSceneOp.TargetSetClearColor, 4);
         WriteU32(p, rgba8);
     }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public void SetClipGeometry(uint visualId, ulong geometryHandle)
+    {
+        int p = BeginFixedCommand(FerroHostSceneOp.VisualSetClipGeometry, 12);
+        WriteU32(p, visualId);
+        WriteU64(p + 4, geometryHandle);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public void SetClipGeometry(uint visualId, FerroGeometry? geometry)
+        => SetClipGeometry(visualId, geometry?.Handle ?? FerroHostConstants.HandleNull);
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public void ClearClipGeometry(uint visualId)
+        => SetClipGeometry(visualId, FerroHostConstants.HandleNull);
 
     // ========================================================================
     // Immediate / Draw-List 2D Ops (0x30..0x45)
@@ -648,6 +667,191 @@ public sealed class FerroSceneWriter : IDisposable
         }
     }
 
+    public void DrawRadialGradientRect(
+        float x,
+        float y,
+        float width,
+        float height,
+        float rx,
+        float ry,
+        float centerX,
+        float centerY,
+        float originX,
+        float originY,
+        float radiusX,
+        float radiusY,
+        ReadOnlySpan<FerroHostGradientStop> stops,
+        FerroHostGradientSpread spread = FerroHostGradientSpread.Pad)
+    {
+        int payloadLen = checked(56 + stops.Length * 8);
+        int p = BeginVariableCommand(FerroHostSceneOp.DrawRadialGradientRect, payloadLen, out _);
+
+        WriteF32(p, x);
+        WriteF32(p + 4, y);
+        WriteF32(p + 8, width);
+        WriteF32(p + 12, height);
+        WriteF32(p + 16, rx);
+        WriteF32(p + 20, ry);
+        WriteF32(p + 24, centerX);
+        WriteF32(p + 28, centerY);
+        WriteF32(p + 32, originX);
+        WriteF32(p + 36, originY);
+        WriteF32(p + 40, radiusX);
+        WriteF32(p + 44, radiusY);
+        WriteU32(p + 48, (uint)spread);
+        WriteU32(p + 52, (uint)stops.Length);
+
+        int cursor = p + 56;
+        for (int i = 0; i < stops.Length; i++)
+        {
+            WriteF32(cursor, stops[i].Offset);
+            WriteU32(cursor + 4, stops[i].Rgba8);
+            cursor += 8;
+        }
+    }
+
+    public void DrawLinearGradientGeometry(
+        ulong geometryHandle,
+        float x0,
+        float y0,
+        float x1,
+        float y1,
+        ReadOnlySpan<FerroHostGradientStop> stops,
+        FerroHostGradientSpread spread = FerroHostGradientSpread.Pad)
+    {
+        int payloadLen = checked(44 + stops.Length * 8);
+        int p = BeginVariableCommand(FerroHostSceneOp.DrawGradientGeometry, payloadLen, out _);
+
+        WriteU64(p, geometryHandle);
+        WriteU32(p + 8, 0u); // linear
+        WriteU32(p + 12, (uint)spread);
+        WriteF32(p + 16, x0);
+        WriteF32(p + 20, y0);
+        WriteF32(p + 24, x1);
+        WriteF32(p + 28, y1);
+        WriteF32(p + 32, 0f);
+        WriteF32(p + 36, 0f);
+        WriteU32(p + 40, (uint)stops.Length);
+
+        int cursor = p + 44;
+        for (int i = 0; i < stops.Length; i++)
+        {
+            WriteF32(cursor, stops[i].Offset);
+            WriteU32(cursor + 4, stops[i].Rgba8);
+            cursor += 8;
+        }
+    }
+
+    public void DrawRadialGradientGeometry(
+        ulong geometryHandle,
+        float centerX,
+        float centerY,
+        float originX,
+        float originY,
+        float radiusX,
+        float radiusY,
+        ReadOnlySpan<FerroHostGradientStop> stops,
+        FerroHostGradientSpread spread = FerroHostGradientSpread.Pad)
+    {
+        int payloadLen = checked(44 + stops.Length * 8);
+        int p = BeginVariableCommand(FerroHostSceneOp.DrawGradientGeometry, payloadLen, out _);
+
+        WriteU64(p, geometryHandle);
+        WriteU32(p + 8, 1u); // radial
+        WriteU32(p + 12, (uint)spread);
+        WriteF32(p + 16, centerX);
+        WriteF32(p + 20, centerY);
+        WriteF32(p + 24, originX);
+        WriteF32(p + 28, originY);
+        WriteF32(p + 32, radiusX);
+        WriteF32(p + 36, radiusY);
+        WriteU32(p + 40, (uint)stops.Length);
+
+        int cursor = p + 44;
+        for (int i = 0; i < stops.Length; i++)
+        {
+            WriteF32(cursor, stops[i].Offset);
+            WriteU32(cursor + 4, stops[i].Rgba8);
+            cursor += 8;
+        }
+    }
+
+    public void DrawStrokeGeometryExt(
+        ulong geometryHandle,
+        uint strokeRgba8,
+        float strokeWidth,
+        FerroHostLineCap cap = FerroHostLineCap.Flat,
+        FerroHostLineJoin join = FerroHostLineJoin.Miter,
+        float miterLimit = 10f,
+        float dashOffset = 0f,
+        ReadOnlySpan<float> dashes = default)
+    {
+        int payloadLen = checked(36 + dashes.Length * 4);
+        int p = BeginVariableCommand(FerroHostSceneOp.DrawStrokeGeometryExt, payloadLen, out _);
+
+        WriteU64(p, geometryHandle);
+        WriteU32(p + 8, strokeRgba8);
+        WriteF32(p + 12, strokeWidth);
+        WriteU32(p + 16, (uint)cap);
+        WriteU32(p + 20, (uint)join);
+        WriteF32(p + 24, miterLimit);
+        WriteF32(p + 28, dashOffset);
+        WriteU32(p + 32, (uint)dashes.Length);
+
+        int cursor = p + 36;
+        for (int i = 0; i < dashes.Length; i++)
+        {
+            WriteF32(cursor, dashes[i]);
+            cursor += 4;
+        }
+    }
+
+    public void DrawRoundedRectExt(
+        float x,
+        float y,
+        float width,
+        float height,
+        float topLeftRadius,
+        float topRightRadius,
+        float bottomRightRadius,
+        float bottomLeftRadius,
+        uint fillRgba8 = 0u,
+        uint strokeRgba8 = 0u,
+        float strokeWidth = 0f,
+        FerroHostLineCap cap = FerroHostLineCap.Flat,
+        FerroHostLineJoin join = FerroHostLineJoin.Miter,
+        float miterLimit = 10f,
+        float dashOffset = 0f,
+        ReadOnlySpan<float> dashes = default)
+    {
+        int payloadLen = checked(64 + dashes.Length * 4);
+        int p = BeginVariableCommand(FerroHostSceneOp.DrawRoundedRectExt, payloadLen, out _);
+
+        WriteF32(p, x);
+        WriteF32(p + 4, y);
+        WriteF32(p + 8, width);
+        WriteF32(p + 12, height);
+        WriteF32(p + 16, topLeftRadius);
+        WriteF32(p + 20, topRightRadius);
+        WriteF32(p + 24, bottomRightRadius);
+        WriteF32(p + 28, bottomLeftRadius);
+        WriteU32(p + 32, fillRgba8);
+        WriteU32(p + 36, strokeRgba8);
+        WriteF32(p + 40, strokeWidth);
+        WriteU32(p + 44, (uint)cap);
+        WriteU32(p + 48, (uint)join);
+        WriteF32(p + 52, miterLimit);
+        WriteF32(p + 56, dashOffset);
+        WriteU32(p + 60, (uint)dashes.Length);
+
+        int cursor = p + 64;
+        for (int i = 0; i < dashes.Length; i++)
+        {
+            WriteF32(cursor, dashes[i]);
+            cursor += 4;
+        }
+    }
+
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void PushClipRect(float x, float y, float width, float height, float rx = 0f, float ry = 0f)
     {
@@ -705,6 +909,72 @@ public sealed class FerroSceneWriter : IDisposable
     {
         int p = BeginFixedCommand(FerroHostSceneOp.Pop, 4);
         WriteU32(p, count);
+    }
+
+    public void PushOpacityMaskGradient(
+        float boundsX,
+        float boundsY,
+        float boundsWidth,
+        float boundsHeight,
+        float x0,
+        float y0,
+        float x1,
+        float y1,
+        ReadOnlySpan<FerroHostGradientStop> stops,
+        FerroHostGradientSpread spread = FerroHostGradientSpread.Pad)
+    {
+        int payloadLen = checked(40 + stops.Length * 8);
+        int p = BeginVariableCommand(FerroHostSceneOp.PushOpacityMaskGradient, payloadLen, out _);
+
+        WriteF32(p, boundsX);
+        WriteF32(p + 4, boundsY);
+        WriteF32(p + 8, boundsWidth);
+        WriteF32(p + 12, boundsHeight);
+        WriteF32(p + 16, x0);
+        WriteF32(p + 20, y0);
+        WriteF32(p + 24, x1);
+        WriteF32(p + 28, y1);
+        WriteU32(p + 32, (uint)spread);
+        WriteU32(p + 36, (uint)stops.Length);
+
+        int cursor = p + 40;
+        for (int i = 0; i < stops.Length; i++)
+        {
+            WriteF32(cursor, stops[i].Offset);
+            WriteU32(cursor + 4, stops[i].Rgba8);
+            cursor += 8;
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public void PushOpacityMaskBitmap(
+        ulong bitmapHandle,
+        float boundsX,
+        float boundsY,
+        float boundsWidth,
+        float boundsHeight,
+        float opacity = 1f)
+    {
+        int p = BeginFixedCommand(FerroHostSceneOp.PushOpacityMaskBitmap, 28);
+        WriteU64(p, bitmapHandle);
+        WriteF32(p + 8, boundsX);
+        WriteF32(p + 12, boundsY);
+        WriteF32(p + 16, boundsWidth);
+        WriteF32(p + 20, boundsHeight);
+        WriteF32(p + 24, opacity);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public void PushOpacityMaskBitmap(
+        FerroBitmap bitmap,
+        float boundsX,
+        float boundsY,
+        float boundsWidth,
+        float boundsHeight,
+        float opacity = 1f)
+    {
+        ArgumentNullException.ThrowIfNull(bitmap);
+        PushOpacityMaskBitmap(bitmap.Handle, boundsX, boundsY, boundsWidth, boundsHeight, opacity);
     }
 
     // ========================================================================
@@ -786,13 +1056,19 @@ public sealed class FerroSceneWriter : IDisposable
     [MethodImpl(MethodImplOptions.NoInlining)]
     private void Grow(int required)
     {
-        int newSize = _buffer.Length;
+        long newSize = _buffer.Length;
         while (newSize < required)
         {
-            newSize = checked(newSize * 2);
+            newSize *= 2;
         }
 
-        byte[] next = ArrayPool<byte>.Shared.Rent(newSize);
+        int capped = (int)Math.Min(newSize, Array.MaxLength);
+        if (capped < required)
+        {
+            throw new OutOfMemoryException($"Requested scene ring size {required} exceeds Array.MaxLength.");
+        }
+
+        byte[] next = ArrayPool<byte>.Shared.Rent(capped);
         Buffer.BlockCopy(_buffer, 0, next, 0, _position);
         byte[] old = _buffer;
         _buffer = next;
