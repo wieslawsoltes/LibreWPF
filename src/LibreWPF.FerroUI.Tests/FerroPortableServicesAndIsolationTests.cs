@@ -176,7 +176,8 @@ public sealed class FerroPortableServicesAndIsolationTests : IDisposable
         var opB = new PortableGeometryOperand { Kind = PortableGeometryOperandKind.Path, Path = pathB };
         PortableGeometryPath combined = geomSvc.Combine(
             opA, opB, PortableGeometryCombineMode.Union, PortableMatrix3x2.Identity, 0.1, false);
-        Assert.Equal(PortableGeometryPathKind.Combined, combined.Kind);
+        Assert.Equal(PortableGeometryPathKind.Path, combined.Kind);
+        Assert.True(combined.Figures.Length >= 2);
         Assert.Equal(150.0, combined.Bounds.Width, 1);
 
         Assert.NotNull(provider);

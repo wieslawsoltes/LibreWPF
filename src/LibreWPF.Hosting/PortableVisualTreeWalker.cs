@@ -1,3 +1,5 @@
+using System.Buffers;
+using System.Buffers.Binary;
 using System.Runtime.CompilerServices;
 using ProGPU.Wpf.Interop;
 
@@ -32,18 +34,44 @@ public interface ILibreWpfVisualMetadataSource
 
 /// <summary>
 /// Zero-reflection retained visual-tree synchronizer that walks any WPF visual tree
-/// exposed through <c>ProGPU.Wpf.Interop</c> (<c>IPortableVisual*</c> / <c>IPortableDrawing*</c>)
-/// and emits minimal incremental updates into any <see cref="ILibreWpfDrawingSink"/>.
+/// exposed through <c>ProGPU.Wpf.Interop</c> (<c>IPortableVisual*</c>, <c>IPortableRenderDataSource</c>,
+/// <c>IPortableDrawing*</c>) and emits minimal incremental updates into any <see cref="ILibreWpfDrawingSink"/>.
 /// </summary>
 public sealed class PortableVisualTreeWalker : IDisposable
 {
     private const float FloatEpsilon = 1e-5f;
 
+    // WPF MIL command IDs matching PresentationCore RenderData records (0x3e..0x56).
+    private const int MilCmdDrawLine = 0x3e;
+    private const int MilCmdDrawLineAnimate = 0x3f;
+    private const int MilCmdDrawRectangle = 0x40;
+    private const int MilCmdDrawRectangleAnimate = 0x41;
+    private const int MilCmdDrawRoundedRectangle = 0x42;
+    private const int MilCmdDrawRoundedRectangleAnimate = 0x43;
+    private const int MilCmdDrawEllipse = 0x44;
+    private const int MilCmdDrawEllipseAnimate = 0x45;
+    private const int MilCmdDrawGeometry = 0x46;
+    private const int MilCmdDrawImage = 0x47;
+    private const int MilCmdDrawImageAnimate = 0x48;
+    private const int MilCmdDrawGlyphRun = 0x49;
+    private const int MilCmdDrawDrawing = 0x4a;
+    private const int MilCmdDrawVideo = 0x4b;
+    private const int MilCmdDrawVideoAnimate = 0x4c;
+    private const int MilCmdPushClip = 0x4d;
+    private const int MilCmdPushOpacityMask = 0x4e;
+    private const int MilCmdPushOpacity = 0x4f;
+    private const int MilCmdPushOpacityAnimate = 0x50;
+    private const int MilCmdPushTransform = 0x51;
+    private const int MilCmdPushGuidelineSet = 0x52;
+    private const int MilCmdPushGuidelineY1 = 0x53;
+    private const int MilCmdPushGuidelineY2 = 0x54;
+    private const int MilCmdPushEffect = 0x55;
+    private const int MilCmdPop = 0x56;
+
     private readonly Dictionary<object, RetainedVisualNode> _nodesByVisual = new(ReferenceEqualityComparer.Instance);
     private readonly Dictionary<uint, object> _visualById = new();
     private readonly Dictionary<ulong, object> _visualByTag = new();
     private readonly List<RetainedVisualNode> _pruneScratch = new();
-    private readonly List<uint> _childIdsScratch = new();
 
     private uint _nextVisualId = 1;
     private ulong _nextUserTag = 1;
@@ -162,8 +190,8 @@ public sealed class PortableVisualTreeWalker : IDisposable
         ILibreWpfResourceResolver? resourceResolver,
         bool forceFull)
     {
-        bool isSolidFastPath = visual is ILibreWpfVisualMetadataSource meta && meta.TryGetSolidColor(out uint solidRgba);
-        bool hasContentSource = visual is IPortableDrawingContentSource or ILibreWpfDirectDrawingContent;
+        bool isSolidFastPath = visual is ILibreWpfVisualMetadataSource meta && meta.TryGetSolidColor(out _);
+        bool hasContentSource = visual is IPortableDrawingContentSource or IPortableRenderDataSource or ILibreWpfDirectDrawingContent;
         LibreWpfVisualKind desiredKind = isSolidFastPath
             ? LibreWpfVisualKind.SolidColor
             : hasContentSource
@@ -213,7 +241,14 @@ public sealed class PortableVisualTreeWalker : IDisposable
         }
 
         // 1. Bounds (IPortableVisualLayoutStateSource / IPortableVisualBoundsSource)
-        ResolveBounds(visual, out float bx, out float by, out float bw, out float bh);
+        PortableVisualLayoutState? layoutState = null;
+        if (visual is IPortableVisualLayoutStateSource layoutStateSrc &&
+            layoutStateSrc.TryGetPortableVisualLayoutState(out PortableVisualLayoutState resolvedLayout))
+        {
+            layoutState = resolvedLayout;
+        }
+
+        ResolveBounds(visual, layoutState, out float bx, out float by, out float bw, out float bh);
         if (isNew || forceFull || !node.HasEmittedBounds ||
             !ApproxEqual(node.BoundsX, bx) || !ApproxEqual(node.BoundsY, by) ||
             !ApproxEqual(node.BoundsWidth, bw) || !ApproxEqual(node.BoundsHeight, bh))
@@ -226,7 +261,7 @@ public sealed class PortableVisualTreeWalker : IDisposable
             sink.SetBounds(node.VisualId, bx, by, bw, bh);
         }
 
-        // 2. Visual state (offset, transform, opacity, visibility, clip, effects)
+        // 2. Visual state (offset, transform, opacity, visibility, clip, layout clip, effects)
         PortableVisualState? state = null;
         if (visual is IPortableVisualStateSource stateSource &&
             stateSource.TryGetPortableVisualState(out PortableVisualState resolvedState))
@@ -236,7 +271,7 @@ public sealed class PortableVisualTreeWalker : IDisposable
 
         SyncVisualTransform(node, state, sink, isNew || forceFull);
         SyncVisualOpacityAndVisibility(node, state, sink, isNew || forceFull);
-        SyncVisualClip(node, state, sink, isNew || forceFull);
+        SyncVisualClip(node, state, layoutState, sink, resourceResolver, isNew || forceFull);
         SyncVisualEffects(node, state, sink, isNew || forceFull);
 
         // 3. Solid color fast path OR DrawList content
@@ -256,22 +291,43 @@ public sealed class PortableVisualTreeWalker : IDisposable
             object? currentContent = null;
             bool hasPortableContent = visual is IPortableDrawingContentSource contentSource &&
                                       contentSource.TryGetPortableDrawingContent(out currentContent);
+            if (!hasPortableContent && visual is IPortableRenderDataSource)
+            {
+                currentContent = visual;
+                hasPortableContent = true;
+            }
+
+            PortableRenderDataSnapshot? currentSnapshot = null;
+            bool hasRenderDataSnapshot = currentContent is IPortableRenderDataSource rdSrc &&
+                                         rdSrc.TryGetPortableRenderDataSnapshot(out currentSnapshot);
+
             bool isDirectContent = visual is ILibreWpfDirectDrawingContent;
 
-            bool contentChanged = isNew || forceFull || node.ContentDirty ||
-                                  (hasPortableContent && !ReferenceEquals(node.LastContentObject, currentContent));
+            bool contentChanged = isNew || forceFull || node.ContentDirty || node.HasAnimatedContent ||
+                                  (hasPortableContent && !ReferenceEquals(node.LastContentObject, currentContent)) ||
+                                  (hasRenderDataSnapshot && !ReferenceEquals(node.LastRenderDataSnapshot, currentSnapshot)) ||
+                                  (!hasRenderDataSnapshot && node.LastRenderDataSnapshot is not null);
 
             if (contentChanged)
             {
                 node.ContentDirty = false;
+                node.HasAnimatedContent = false;
                 node.LastContentObject = currentContent;
+                node.LastRenderDataSnapshot = currentSnapshot;
 
                 sink.BeginDrawList(node.VisualId);
                 if (isDirectContent)
                 {
                     ((ILibreWpfDirectDrawingContent)visual).RecordDrawCommands(sink, resourceResolver);
                 }
-                if (hasPortableContent && currentContent is not null)
+                if (hasRenderDataSnapshot && currentSnapshot is not null)
+                {
+                    if (RecordPortableRenderData(currentSnapshot, sink, resourceResolver, depth: 0))
+                    {
+                        node.HasAnimatedContent = true;
+                    }
+                }
+                else if (hasPortableContent && currentContent is not null)
                 {
                     RecordPortableDrawing(currentContent, sink, resourceResolver, depth: 0);
                 }
@@ -364,29 +420,52 @@ public sealed class PortableVisualTreeWalker : IDisposable
     private void SyncVisualClip(
         RetainedVisualNode node,
         PortableVisualState? state,
+        PortableVisualLayoutState? layoutState,
         ILibreWpfDrawingSink sink,
+        ILibreWpfResourceResolver? resourceResolver,
         bool force)
     {
-        bool hasClip = false;
+        bool hasRectClip = false;
         float cx = 0f, cy = 0f, cw = 0f, ch = 0f, rx = 0f, ry = 0f;
+        ulong geomClipHandle = 0UL;
 
-        if (state is not null && state.HasClip && state.Clip is not null &&
-            TryExtractClipRect(state.Clip, out cx, out cy, out cw, out ch, out rx, out ry))
+        if (state is not null && state.HasClip && state.Clip is not null)
         {
-            hasClip = true;
-        }
-        else if (state is not null && state.HasScrollableAreaClip &&
-                 !state.ScrollableAreaClip.IsEmpty &&
-                 state.ScrollableAreaClip.Width >= 0 && state.ScrollableAreaClip.Height >= 0)
-        {
-            hasClip = true;
-            cx = SanitizeFloat(state.ScrollableAreaClip.X, 0f);
-            cy = SanitizeFloat(state.ScrollableAreaClip.Y, 0f);
-            cw = SanitizeFloat(state.ScrollableAreaClip.Width, 0f);
-            ch = SanitizeFloat(state.ScrollableAreaClip.Height, 0f);
+            ApplyClipObject(state.Clip, resourceResolver, ref hasRectClip, ref cx, ref cy, ref cw, ref ch, ref rx, ref ry, ref geomClipHandle);
         }
 
-        if (hasClip)
+        if (state is not null && state.HasScrollableAreaClip &&
+            !state.ScrollableAreaClip.IsEmpty &&
+            state.ScrollableAreaClip.Width >= 0 && state.ScrollableAreaClip.Height >= 0)
+        {
+            IntersectRectClip(
+                ref hasRectClip, ref cx, ref cy, ref cw, ref ch, ref rx, ref ry,
+                SanitizeFloat(state.ScrollableAreaClip.X, 0f),
+                SanitizeFloat(state.ScrollableAreaClip.Y, 0f),
+                SanitizeFloat(state.ScrollableAreaClip.Width, 0f),
+                SanitizeFloat(state.ScrollableAreaClip.Height, 0f),
+                0f, 0f);
+        }
+
+        if (layoutState is not null)
+        {
+            if (layoutState.HasLayoutClip && layoutState.LayoutClip is not null)
+            {
+                ApplyClipObject(layoutState.LayoutClip, resourceResolver, ref hasRectClip, ref cx, ref cy, ref cw, ref ch, ref rx, ref ry, ref geomClipHandle);
+            }
+            else if (layoutState.HasClipToBounds && layoutState.ClipToBounds && layoutState.HasRenderSize)
+            {
+                IntersectRectClip(
+                    ref hasRectClip, ref cx, ref cy, ref cw, ref ch, ref rx, ref ry,
+                    0f,
+                    0f,
+                    SanitizeFloat(layoutState.RenderSize.Width, 0f),
+                    SanitizeFloat(layoutState.RenderSize.Height, 0f),
+                    0f, 0f);
+            }
+        }
+
+        if (hasRectClip)
         {
             if (force || !node.HasClip ||
                 !ApproxEqual(node.ClipX, cx) || !ApproxEqual(node.ClipY, cy) ||
@@ -407,6 +486,20 @@ public sealed class PortableVisualTreeWalker : IDisposable
         {
             node.HasClip = false;
             sink.ClearClipRect(node.VisualId);
+        }
+
+        if (geomClipHandle != 0UL)
+        {
+            if (force || node.ClipGeometryHandle != geomClipHandle)
+            {
+                node.ClipGeometryHandle = geomClipHandle;
+                sink.SetClipGeometry(node.VisualId, geomClipHandle);
+            }
+        }
+        else if (node.ClipGeometryHandle != 0UL)
+        {
+            node.ClipGeometryHandle = 0UL;
+            sink.ClearClipGeometry(node.VisualId);
         }
     }
 
@@ -495,79 +588,136 @@ public sealed class PortableVisualTreeWalker : IDisposable
             return;
         }
 
-        // Capture child IDs in a local list (recursion may touch other nodes).
-        var newChildIds = new List<uint>(count);
-        var newZIndices = new List<int>(count);
+        uint[]? rentedIds = null;
+        int[]? rentedZ = null;
+        Span<uint> newChildIdsBuf = count <= 16 ? stackalloc uint[16] : (rentedIds = ArrayPool<uint>.Shared.Rent(count));
+        Span<int> newZIndicesBuf = count <= 16 ? stackalloc int[16] : (rentedZ = ArrayPool<int>.Shared.Rent(count));
+        int newCount = 0;
 
-        for (int i = 0; i < count; i++)
+        try
         {
-            if (!childrenSource.TryGetPortableVisualChild(i, out object? child) || child is null)
+            for (int i = 0; i < count; i++)
             {
-                continue;
+                if (!childrenSource.TryGetPortableVisualChild(i, out object? child) || child is null)
+                {
+                    continue;
+                }
+
+                uint childId = SyncVisualNode(child, sink, resourceResolver, force);
+                int zIndex = child is ILibreWpfVisualMetadataSource meta ? meta.ZIndex : 0;
+                newChildIdsBuf[newCount] = childId;
+                newZIndicesBuf[newCount] = zIndex;
+                newCount++;
             }
 
-            uint childId = SyncVisualNode(child, sink, resourceResolver, force);
-            int zIndex = child is ILibreWpfVisualMetadataSource meta ? meta.ZIndex : 0;
-            newChildIds.Add(childId);
-            newZIndices.Add(zIndex);
-        }
+            ReadOnlySpan<uint> newChildIds = newChildIdsBuf[..newCount];
+            ReadOnlySpan<int> newZIndices = newZIndicesBuf[..newCount];
 
-        bool identical = !force && node.ChildIds.Count == newChildIds.Count;
-        if (identical)
-        {
-            for (int i = 0; i < newChildIds.Count; i++)
+            bool identical = !force && node.ChildIds.Count == newCount;
+            if (identical)
             {
-                if (node.ChildIds[i] != newChildIds[i] || node.ChildZIndices[i] != newZIndices[i])
+                for (int i = 0; i < newCount; i++)
                 {
-                    identical = false;
-                    break;
+                    if (node.ChildIds[i] != newChildIds[i] || node.ChildZIndices[i] != newZIndices[i])
+                    {
+                        identical = false;
+                        break;
+                    }
                 }
             }
-        }
 
-        if (identical)
-        {
-            return;
-        }
+            if (identical)
+            {
+                return;
+            }
 
-        // Incremental optimization: if only removals occurred, remove specific children;
-        // if only additions occurred at the end, add only the new children;
-        // otherwise clear & re-add to preserve exact z-order.
-        if (!force && IsPrefix(node.ChildIds, node.ChildZIndices, newChildIds, newZIndices))
-        {
-            for (int i = node.ChildIds.Count; i < newChildIds.Count; i++)
+            if (!force && IsPrefix(node.ChildIds, node.ChildZIndices, newChildIds, newZIndices))
+            {
+                for (int i = node.ChildIds.Count; i < newCount; i++)
+                {
+                    sink.AddChild(node.VisualId, newChildIds[i], newZIndices[i]);
+                    node.ChildIds.Add(newChildIds[i]);
+                    node.ChildZIndices.Add(newZIndices[i]);
+                }
+                return;
+            }
+
+            if (node.ChildIds.Count > 0)
+            {
+                if (!force && TryEmitRemovalsOnly(node, newChildIds, newZIndices, sink))
+                {
+                    return;
+                }
+
+                sink.ClearChildren(node.VisualId);
+            }
+
+            node.ChildIds.Clear();
+            node.ChildZIndices.Clear();
+            for (int i = 0; i < newCount; i++)
             {
                 sink.AddChild(node.VisualId, newChildIds[i], newZIndices[i]);
                 node.ChildIds.Add(newChildIds[i]);
                 node.ChildZIndices.Add(newZIndices[i]);
             }
-            return;
         }
-
-        if (node.ChildIds.Count > 0)
+        finally
         {
-            // Check if newChildIds is a strict subsequence (only removals, same order/z)
-            if (!force && TryEmitRemovalsOnly(node, newChildIds, newZIndices, sink))
-            {
-                return;
-            }
-
-            sink.ClearChildren(node.VisualId);
-        }
-
-        node.ChildIds.Clear();
-        node.ChildZIndices.Clear();
-        for (int i = 0; i < newChildIds.Count; i++)
-        {
-            sink.AddChild(node.VisualId, newChildIds[i], newZIndices[i]);
-            node.ChildIds.Add(newChildIds[i]);
-            node.ChildZIndices.Add(newZIndices[i]);
+            if (rentedIds is not null) ArrayPool<uint>.Shared.Return(rentedIds);
+            if (rentedZ is not null) ArrayPool<int>.Shared.Return(rentedZ);
         }
     }
 
-    private static bool IsPrefix(List<uint> oldIds, List<int> oldZ, List<uint> newIds, List<int> newZ)
+    private static void IntersectRectClip(
+        ref bool hasRectClip, ref float cx, ref float cy, ref float cw, ref float ch, ref float rx, ref float ry,
+        float x, float y, float w, float h, float crx, float cry)
     {
-        if (oldIds.Count > newIds.Count)
+        if (!hasRectClip)
+        {
+            hasRectClip = true;
+            cx = x;
+            cy = y;
+            cw = Math.Max(0f, w);
+            ch = Math.Max(0f, h);
+            rx = crx;
+            ry = cry;
+            return;
+        }
+
+        float left = MathF.Max(cx, x);
+        float top = MathF.Max(cy, y);
+        float right = MathF.Min(cx + cw, x + Math.Max(0f, w));
+        float bottom = MathF.Min(cy + ch, y + Math.Max(0f, h));
+        cx = left;
+        cy = top;
+        cw = MathF.Max(0f, right - left);
+        ch = MathF.Max(0f, bottom - top);
+        rx = MathF.Max(rx, crx);
+        ry = MathF.Max(ry, cry);
+    }
+
+    private static void ApplyClipObject(
+        object clipObj,
+        ILibreWpfResourceResolver? resourceResolver,
+        ref bool hasRectClip, ref float cx, ref float cy, ref float cw, ref float ch, ref float rx, ref float ry,
+        ref ulong geomClipHandle)
+    {
+        if (TryExtractClipRect(clipObj, out float x, out float y, out float w, out float h, out float crx, out float cry))
+        {
+            IntersectRectClip(ref hasRectClip, ref cx, ref cy, ref cw, ref ch, ref rx, ref ry, x, y, w, h, crx, cry);
+        }
+        else if (resourceResolver is not null &&
+                 clipObj is IPortableGeometryPathSource pathSrc &&
+                 pathSrc.TryGetPortableGeometryPath(out PortableGeometryPath path) &&
+                 resourceResolver.TryResolveGeometry(path, out ulong handle))
+        {
+            geomClipHandle = handle;
+        }
+    }
+
+    private static bool IsPrefix(List<uint> oldIds, List<int> oldZ, ReadOnlySpan<uint> newIds, ReadOnlySpan<int> newZ)
+    {
+        if (oldIds.Count > newIds.Length)
         {
             return false;
         }
@@ -585,17 +735,17 @@ public sealed class PortableVisualTreeWalker : IDisposable
 
     private static bool TryEmitRemovalsOnly(
         RetainedVisualNode node,
-        List<uint> newIds,
-        List<int> newZ,
+        ReadOnlySpan<uint> newIds,
+        ReadOnlySpan<int> newZ,
         ILibreWpfDrawingSink sink)
     {
-        if (newIds.Count >= node.ChildIds.Count)
+        if (newIds.Length >= node.ChildIds.Count)
         {
             return false;
         }
 
         int newIdx = 0;
-        for (int oldIdx = 0; oldIdx < node.ChildIds.Count && newIdx < newIds.Count; oldIdx++)
+        for (int oldIdx = 0; oldIdx < node.ChildIds.Count && newIdx < newIds.Length; oldIdx++)
         {
             if (node.ChildIds[oldIdx] == newIds[newIdx] && node.ChildZIndices[oldIdx] == newZ[newIdx])
             {
@@ -603,7 +753,7 @@ public sealed class PortableVisualTreeWalker : IDisposable
             }
         }
 
-        if (newIdx != newIds.Count)
+        if (newIdx != newIds.Length)
         {
             return false;
         }
@@ -611,7 +761,7 @@ public sealed class PortableVisualTreeWalker : IDisposable
         int keepIdx = 0;
         for (int oldIdx = 0; oldIdx < node.ChildIds.Count; oldIdx++)
         {
-            if (keepIdx < newIds.Count &&
+            if (keepIdx < newIds.Length &&
                 node.ChildIds[oldIdx] == newIds[keepIdx] &&
                 node.ChildZIndices[oldIdx] == newZ[keepIdx])
             {
@@ -625,8 +775,11 @@ public sealed class PortableVisualTreeWalker : IDisposable
 
         node.ChildIds.Clear();
         node.ChildZIndices.Clear();
-        node.ChildIds.AddRange(newIds);
-        node.ChildZIndices.AddRange(newZ);
+        for (int i = 0; i < newIds.Length; i++)
+        {
+            node.ChildIds.Add(newIds[i]);
+            node.ChildZIndices.Add(newZ[i]);
+        }
         return true;
     }
 
@@ -654,6 +807,373 @@ public sealed class PortableVisualTreeWalker : IDisposable
         _pruneScratch.Clear();
     }
 
+    /// <summary>
+    /// Decodes WPF MIL <see cref="PortableRenderDataSnapshot"/> records (0x3e..0x56) emitted by
+    /// <c>PresentationCore.RenderData</c> directly into <paramref name="sink"/>.
+    /// Returns <see langword="true"/> if any animated command was encountered.
+    /// </summary>
+    private static bool RecordPortableRenderData(
+        PortableRenderDataSnapshot snapshot,
+        ILibreWpfDrawingSink sink,
+        ILibreWpfResourceResolver? resourceResolver,
+        int depth)
+    {
+        if (depth > 64)
+        {
+            return false;
+        }
+
+        ReadOnlySpan<byte> source = snapshot.RenderData;
+        IReadOnlyList<object?> resources = snapshot.DependentResources;
+        if (source.Length < 8)
+        {
+            return false;
+        }
+
+        bool hasAnimated = false;
+        Stack<uint>? scopePopCounts = null;
+        uint openNativeScopes = 0u;
+
+        try
+        {
+            int offset = 0;
+            while (offset + 8 <= source.Length)
+            {
+                int recordSize = BinaryPrimitives.ReadInt32LittleEndian(source.Slice(offset, 4));
+                int command = BinaryPrimitives.ReadInt32LittleEndian(source.Slice(offset + 4, 4));
+                if (recordSize < 8 || (recordSize & 7) != 0 || recordSize > source.Length - offset)
+                {
+                    break;
+                }
+
+                ReadOnlySpan<byte> payload = source.Slice(offset + 8, recordSize - 8);
+                switch (command)
+                {
+                    case MilCmdDrawLine:
+                    case MilCmdDrawLineAnimate:
+                    {
+                        if (payload.Length < 36) break;
+                        double x0 = ReadDouble(payload, 0);
+                        double y0 = ReadDouble(payload, 8);
+                        double x1 = ReadDouble(payload, 16);
+                        double y1 = ReadDouble(payload, 24);
+                        uint penToken = BinaryPrimitives.ReadUInt32LittleEndian(payload.Slice(32, 4));
+                        if (command == MilCmdDrawLineAnimate && payload.Length >= 44)
+                        {
+                            hasAnimated = true;
+                            TryReadAnimatedPoint(resources, BinaryPrimitives.ReadUInt32LittleEndian(payload.Slice(36, 4)), ref x0, ref y0);
+                            TryReadAnimatedPoint(resources, BinaryPrimitives.ReadUInt32LittleEndian(payload.Slice(40, 4)), ref x1, ref y1);
+                        }
+
+                        object? penObj = ResolveResource(resources, penToken);
+                        if (penObj is not null)
+                        {
+                            ResolvePenFull(penObj, out uint strokeRgba, out float strokeWidth, out LibreWpfLineCap cap, out _, out _, out _, out _);
+                            if (strokeRgba != 0u && strokeWidth > 0f)
+                            {
+                                sink.DrawLine(
+                                    SanitizeFloat(x0, 0f), SanitizeFloat(y0, 0f),
+                                    SanitizeFloat(x1, 0f), SanitizeFloat(y1, 0f),
+                                    strokeRgba, strokeWidth, cap);
+                            }
+                        }
+                        break;
+                    }
+
+                    case MilCmdDrawRectangle:
+                    case MilCmdDrawRectangleAnimate:
+                    {
+                        if (payload.Length < 40) break;
+                        double rx = ReadDouble(payload, 0);
+                        double ry = ReadDouble(payload, 8);
+                        double rw = ReadDouble(payload, 16);
+                        double rh = ReadDouble(payload, 24);
+                        uint brushToken = BinaryPrimitives.ReadUInt32LittleEndian(payload.Slice(32, 4));
+                        uint penToken = BinaryPrimitives.ReadUInt32LittleEndian(payload.Slice(36, 4));
+                        if (command == MilCmdDrawRectangleAnimate && payload.Length >= 44)
+                        {
+                            hasAnimated = true;
+                            TryReadAnimatedRect(resources, BinaryPrimitives.ReadUInt32LittleEndian(payload.Slice(40, 4)), ref rx, ref ry, ref rw, ref rh);
+                        }
+
+                        EmitRectWithResources(
+                            SanitizeFloat(rx, 0f), SanitizeFloat(ry, 0f),
+                            SanitizeFloat(rw, 0f), SanitizeFloat(rh, 0f),
+                            0f, 0f,
+                            ResolveResource(resources, brushToken),
+                            ResolveResource(resources, penToken),
+                            sink, resourceResolver, depth);
+                        break;
+                    }
+
+                    case MilCmdDrawRoundedRectangle:
+                    case MilCmdDrawRoundedRectangleAnimate:
+                    {
+                        if (payload.Length < 56) break;
+                        double rx = ReadDouble(payload, 0);
+                        double ry = ReadDouble(payload, 8);
+                        double rw = ReadDouble(payload, 16);
+                        double rh = ReadDouble(payload, 24);
+                        double radX = ReadDouble(payload, 32);
+                        double radY = ReadDouble(payload, 40);
+                        uint brushToken = BinaryPrimitives.ReadUInt32LittleEndian(payload.Slice(48, 4));
+                        uint penToken = BinaryPrimitives.ReadUInt32LittleEndian(payload.Slice(52, 4));
+                        if (command == MilCmdDrawRoundedRectangleAnimate && payload.Length >= 68)
+                        {
+                            hasAnimated = true;
+                            TryReadAnimatedRect(resources, BinaryPrimitives.ReadUInt32LittleEndian(payload.Slice(56, 4)), ref rx, ref ry, ref rw, ref rh);
+                            TryReadAnimatedDouble(resources, BinaryPrimitives.ReadUInt32LittleEndian(payload.Slice(60, 4)), ref radX);
+                            TryReadAnimatedDouble(resources, BinaryPrimitives.ReadUInt32LittleEndian(payload.Slice(64, 4)), ref radY);
+                        }
+
+                        EmitRectWithResources(
+                            SanitizeFloat(rx, 0f), SanitizeFloat(ry, 0f),
+                            SanitizeFloat(rw, 0f), SanitizeFloat(rh, 0f),
+                            Math.Max(0f, SanitizeFloat(radX, 0f)),
+                            Math.Max(0f, SanitizeFloat(radY, 0f)),
+                            ResolveResource(resources, brushToken),
+                            ResolveResource(resources, penToken),
+                            sink, resourceResolver, depth);
+                        break;
+                    }
+
+                    case MilCmdDrawEllipse:
+                    case MilCmdDrawEllipseAnimate:
+                    {
+                        if (payload.Length < 40) break;
+                        double cx = ReadDouble(payload, 0);
+                        double cy = ReadDouble(payload, 8);
+                        double erx = ReadDouble(payload, 16);
+                        double ery = ReadDouble(payload, 24);
+                        uint brushToken = BinaryPrimitives.ReadUInt32LittleEndian(payload.Slice(32, 4));
+                        uint penToken = BinaryPrimitives.ReadUInt32LittleEndian(payload.Slice(36, 4));
+                        if (command == MilCmdDrawEllipseAnimate && payload.Length >= 52)
+                        {
+                            hasAnimated = true;
+                            TryReadAnimatedPoint(resources, BinaryPrimitives.ReadUInt32LittleEndian(payload.Slice(40, 4)), ref cx, ref cy);
+                            TryReadAnimatedDouble(resources, BinaryPrimitives.ReadUInt32LittleEndian(payload.Slice(44, 4)), ref erx);
+                            TryReadAnimatedDouble(resources, BinaryPrimitives.ReadUInt32LittleEndian(payload.Slice(48, 4)), ref ery);
+                        }
+
+                        object? brushObj = ResolveResource(resources, brushToken);
+                        object? penObj = ResolveResource(resources, penToken);
+                        uint fillRgba = ExtractBrushSolidColor(brushObj);
+                        uint strokeRgba = 0u;
+                        float strokeWidth = 0f;
+                        if (penObj is not null)
+                        {
+                            ResolvePenFull(penObj, out strokeRgba, out strokeWidth, out _, out _, out _, out _, out _);
+                        }
+
+                        if (fillRgba != 0u || (strokeRgba != 0u && strokeWidth > 0f))
+                        {
+                            sink.DrawEllipse(
+                                SanitizeFloat(cx, 0f), SanitizeFloat(cy, 0f),
+                                Math.Max(0f, SanitizeFloat(erx, 0f)),
+                                Math.Max(0f, SanitizeFloat(ery, 0f)),
+                                fillRgba, strokeRgba, strokeWidth);
+                        }
+                        break;
+                    }
+
+                    case MilCmdDrawGeometry:
+                    {
+                        if (payload.Length < 12) break;
+                        uint brushToken = BinaryPrimitives.ReadUInt32LittleEndian(payload.Slice(0, 4));
+                        uint penToken = BinaryPrimitives.ReadUInt32LittleEndian(payload.Slice(4, 4));
+                        uint geomToken = BinaryPrimitives.ReadUInt32LittleEndian(payload.Slice(8, 4));
+                        object? geomObj = ResolveResource(resources, geomToken);
+                        if (geomObj is not null)
+                        {
+                            object? brushObj = ResolveResource(resources, brushToken);
+                            object? penObj = ResolveResource(resources, penToken);
+                            PortableBrush? fillBrush = TryResolvePortableBrush(brushObj);
+                            RecordGeometryWithPen(geomObj, brushObj, fillBrush, penObj, sink, resourceResolver, depth);
+                        }
+                        break;
+                    }
+
+                    case MilCmdDrawImage:
+                    case MilCmdDrawImageAnimate:
+                    {
+                        if (payload.Length < 36) break;
+                        double x = ReadDouble(payload, 0);
+                        double y = ReadDouble(payload, 8);
+                        double w = ReadDouble(payload, 16);
+                        double h = ReadDouble(payload, 24);
+                        uint imgToken = BinaryPrimitives.ReadUInt32LittleEndian(payload.Slice(32, 4));
+                        if (command == MilCmdDrawImageAnimate && payload.Length >= 40)
+                        {
+                            hasAnimated = true;
+                            TryReadAnimatedRect(resources, BinaryPrimitives.ReadUInt32LittleEndian(payload.Slice(36, 4)), ref x, ref y, ref w, ref h);
+                        }
+
+                        object? imgObj = ResolveResource(resources, imgToken);
+                        if (imgObj is not null && w > 0 && h > 0)
+                        {
+                            EmitImageSource(
+                                imgObj,
+                                SanitizeFloat(x, 0f), SanitizeFloat(y, 0f),
+                                SanitizeFloat(w, 0f), SanitizeFloat(h, 0f),
+                                1f, sink, resourceResolver, depth);
+                        }
+                        break;
+                    }
+
+                    case MilCmdDrawGlyphRun:
+                    {
+                        if (payload.Length < 8) break;
+                        uint brushToken = BinaryPrimitives.ReadUInt32LittleEndian(payload.Slice(0, 4));
+                        uint runToken = BinaryPrimitives.ReadUInt32LittleEndian(payload.Slice(4, 4));
+                        object? runObj = ResolveResource(resources, runToken);
+                        if (runObj is not null && resourceResolver is not null)
+                        {
+                            uint fgRgba = ExtractBrushSolidColor(ResolveResource(resources, brushToken));
+                            if (fgRgba == 0u && brushToken != 0u) fgRgba = LibreWpfColor.Black;
+                            EmitGlyphRunObject(runObj, fgRgba, sink, resourceResolver);
+                        }
+                        break;
+                    }
+
+                    case MilCmdDrawDrawing:
+                    {
+                        if (payload.Length < 4) break;
+                        uint drawToken = BinaryPrimitives.ReadUInt32LittleEndian(payload.Slice(0, 4));
+                        object? drawObj = ResolveResource(resources, drawToken);
+                        if (drawObj is not null)
+                        {
+                            RecordPortableDrawing(drawObj, sink, resourceResolver, depth + 1);
+                        }
+                        break;
+                    }
+
+                    case MilCmdPushClip:
+                    {
+                        uint pushed = 0u;
+                        if (payload.Length >= 4)
+                        {
+                            uint clipToken = BinaryPrimitives.ReadUInt32LittleEndian(payload.Slice(0, 4));
+                            object? clipObj = ResolveResource(resources, clipToken);
+                            if (clipObj is not null)
+                            {
+                                if (TryExtractClipRect(clipObj, out float cx, out float cy, out float cw, out float ch, out float rx, out float ry))
+                                {
+                                    sink.PushClipRect(cx, cy, cw, ch, rx, ry);
+                                    pushed = 1u;
+                                }
+                                else if (resourceResolver is not null &&
+                                         clipObj is IPortableGeometryPathSource pathSrc &&
+                                         pathSrc.TryGetPortableGeometryPath(out PortableGeometryPath path) &&
+                                         resourceResolver.TryResolveGeometry(path, out ulong handle))
+                                {
+                                    sink.PushClipGeometry(handle);
+                                    pushed = 1u;
+                                }
+                            }
+                        }
+                        (scopePopCounts ??= new Stack<uint>(8)).Push(pushed);
+                        openNativeScopes += pushed;
+                        break;
+                    }
+
+                    case MilCmdPushOpacityMask:
+                    {
+                        uint pushed = 0u;
+                        if (payload.Length >= 20)
+                        {
+                            float bx = ReadSingle(payload, 0);
+                            float by = ReadSingle(payload, 4);
+                            float bw = ReadSingle(payload, 8);
+                            float bh = ReadSingle(payload, 12);
+                            uint maskToken = BinaryPrimitives.ReadUInt32LittleEndian(payload.Slice(16, 4));
+                            object? maskObj = ResolveResource(resources, maskToken);
+                            pushed = PushOpacityMaskBrush(maskObj, bx, by, bw, bh, sink, resourceResolver);
+                        }
+                        (scopePopCounts ??= new Stack<uint>(8)).Push(pushed);
+                        openNativeScopes += pushed;
+                        break;
+                    }
+
+                    case MilCmdPushOpacity:
+                    case MilCmdPushOpacityAnimate:
+                    {
+                        double op = payload.Length >= 8 ? ReadDouble(payload, 0) : 1.0;
+                        if (command == MilCmdPushOpacityAnimate && payload.Length >= 12)
+                        {
+                            hasAnimated = true;
+                            TryReadAnimatedDouble(resources, BinaryPrimitives.ReadUInt32LittleEndian(payload.Slice(8, 4)), ref op);
+                        }
+
+                        float fop = Math.Clamp(SanitizeFloat(op, 1f), 0f, 1f);
+                        sink.PushOpacity(fop);
+                        (scopePopCounts ??= new Stack<uint>(8)).Push(1u);
+                        openNativeScopes++;
+                        break;
+                    }
+
+                    case MilCmdPushTransform:
+                    {
+                        uint pushed = 0u;
+                        if (payload.Length >= 4)
+                        {
+                            uint txToken = BinaryPrimitives.ReadUInt32LittleEndian(payload.Slice(0, 4));
+                            object? txObj = ResolveResource(resources, txToken);
+                            if (txObj is not null)
+                            {
+                                PortableMatrix3x2 m = EvaluateTransformObject(txObj);
+                                if (!m.IsIdentity)
+                                {
+                                    sink.PushTransform(
+                                        SanitizeFloat(m.M11, 1f), SanitizeFloat(m.M12, 0f),
+                                        SanitizeFloat(m.M21, 0f), SanitizeFloat(m.M22, 1f),
+                                        SanitizeFloat(m.OffsetX, 0f), SanitizeFloat(m.OffsetY, 0f));
+                                    pushed = 1u;
+                                }
+                            }
+                        }
+                        (scopePopCounts ??= new Stack<uint>(8)).Push(pushed);
+                        openNativeScopes += pushed;
+                        break;
+                    }
+
+                    case MilCmdPushGuidelineSet:
+                    case MilCmdPushGuidelineY1:
+                    case MilCmdPushGuidelineY2:
+                    case MilCmdPushEffect:
+                        (scopePopCounts ??= new Stack<uint>(8)).Push(0u);
+                        break;
+
+                    case MilCmdPop:
+                        if (scopePopCounts is { Count: > 0 })
+                        {
+                            uint n = scopePopCounts.Pop();
+                            if (n > 0u)
+                            {
+                                sink.Pop(n);
+                                openNativeScopes = openNativeScopes >= n ? openNativeScopes - n : 0u;
+                            }
+                        }
+                        break;
+
+                    case MilCmdDrawVideo:
+                    case MilCmdDrawVideoAnimate:
+                        break;
+                }
+
+                offset += recordSize;
+            }
+        }
+        finally
+        {
+            if (openNativeScopes > 0u)
+            {
+                sink.Pop(openNativeScopes);
+            }
+        }
+
+        return hasAnimated;
+    }
+
     private static void RecordPortableDrawing(
         object drawing,
         ILibreWpfDrawingSink sink,
@@ -668,6 +1188,13 @@ public sealed class PortableVisualTreeWalker : IDisposable
         if (drawing is ILibreWpfDirectDrawingContent direct)
         {
             direct.RecordDrawCommands(sink, resourceResolver);
+            return;
+        }
+
+        if (drawing is IPortableRenderDataSource rdSrc &&
+            rdSrc.TryGetPortableRenderDataSnapshot(out PortableRenderDataSnapshot snapshot))
+        {
+            _ = RecordPortableRenderData(snapshot, sink, resourceResolver, depth + 1);
             return;
         }
 
@@ -750,74 +1277,211 @@ public sealed class PortableVisualTreeWalker : IDisposable
             geomDrawingSource.TryGetPortableGeometryDrawingState(out PortableGeometryDrawingState geomState) &&
             geomState.HasGeometry && geomState.Geometry is not null)
         {
-            PortableBrush? fillBrush = null;
-            if (geomState.HasBrush && geomState.Brush is IPortableBrushSource brushSrc &&
-                brushSrc.TryGetPortableBrush(out PortableBrush resolvedBrush))
-            {
-                fillBrush = resolvedBrush;
-            }
-
-            uint strokeRgba = 0u;
-            float strokeWidth = 0f;
-            LibreWpfLineCap strokeCap = LibreWpfLineCap.Flat;
-            if (geomState.HasPen && geomState.Pen is not null)
-            {
-                ResolvePen(geomState.Pen, out strokeRgba, out strokeWidth, out strokeCap);
-            }
-
-            RecordGeometry(geomState.Geometry, fillBrush, strokeRgba, strokeWidth, strokeCap, sink, resourceResolver);
+            object? brushObj = geomState.HasBrush ? geomState.Brush : null;
+            PortableBrush? fillBrush = TryResolvePortableBrush(brushObj);
+            object? penObj = geomState.HasPen ? geomState.Pen : null;
+            RecordGeometryWithPen(geomState.Geometry, brushObj, fillBrush, penObj, sink, resourceResolver, depth);
             return;
         }
 
         if (drawing is IPortableImageDrawingStateSource imageDrawingSource &&
             imageDrawingSource.TryGetPortableImageDrawingState(out PortableImageDrawingState imageState) &&
             imageState.HasImageSource && imageState.ImageSource is not null &&
-            imageState.HasRect && !imageState.Rect.IsEmpty &&
-            resourceResolver is not null &&
-            resourceResolver.TryResolveBitmap(imageState.ImageSource, out ulong bitmapHandle, out uint bw, out uint bh))
+            imageState.HasRect && !imageState.Rect.IsEmpty)
         {
-            sink.DrawBitmap(
-                bitmapHandle,
-                0f, 0f, bw, bh,
+            EmitImageSource(
+                imageState.ImageSource,
                 SanitizeFloat(imageState.Rect.X, 0f),
                 SanitizeFloat(imageState.Rect.Y, 0f),
                 SanitizeFloat(imageState.Rect.Width, 0f),
                 SanitizeFloat(imageState.Rect.Height, 0f),
-                1f);
+                1f, sink, resourceResolver, depth);
             return;
         }
 
         if (drawing is IPortableGlyphRunDrawingStateSource glyphDrawingSource &&
             glyphDrawingSource.TryGetPortableGlyphRunDrawingState(out PortableGlyphRunDrawingState glyphState) &&
-            glyphState.HasGlyphRun && glyphState.GlyphRun is IPortableGlyphRunSource glyphRunSource &&
-            glyphRunSource.TryGetPortableGlyphRun(out PortableGlyphRun glyphRun) &&
-            resourceResolver is not null &&
-            resourceResolver.TryResolveGlyphRun(glyphRun, out ulong glyphHandle))
+            glyphState.HasGlyphRun && glyphState.GlyphRun is not null &&
+            resourceResolver is not null)
         {
             uint fgRgba = LibreWpfColor.Black;
-            if (glyphState.HasForegroundBrush && glyphState.ForegroundBrush is IPortableBrushSource fgSrc &&
-                fgSrc.TryGetPortableBrush(out PortableBrush fgBrush))
+            if (glyphState.HasForegroundBrush && glyphState.ForegroundBrush is not null)
             {
-                fgRgba = ExtractSolidColorOrFallback(fgBrush);
+                fgRgba = ExtractBrushSolidColor(glyphState.ForegroundBrush);
             }
-
-            sink.DrawGlyphRun(
-                glyphHandle,
-                SanitizeFloat(glyphRun.BaselineOrigin.X, 0f),
-                SanitizeFloat(glyphRun.BaselineOrigin.Y, 0f),
-                fgRgba);
+            EmitGlyphRunObject(glyphState.GlyphRun, fgRgba, sink, resourceResolver);
         }
     }
 
-    private static void RecordGeometry(
-        object geometry,
-        PortableBrush? fillBrush,
-        uint strokeRgba,
-        float strokeWidth,
-        LibreWpfLineCap strokeCap,
+    private static void EmitRectWithResources(
+        float x,
+        float y,
+        float w,
+        float h,
+        float rx,
+        float ry,
+        object? brushObj,
+        object? penObj,
         ILibreWpfDrawingSink sink,
-        ILibreWpfResourceResolver? resourceResolver)
+        ILibreWpfResourceResolver? resourceResolver,
+        int depth)
     {
+        if (w <= 0f || h <= 0f)
+        {
+            return;
+        }
+
+        uint strokeRgba = 0u;
+        float strokeWidth = 0f;
+        LibreWpfLineCap cap = LibreWpfLineCap.Flat;
+        uint join = 0u;
+        float miter = 10f;
+        float dashOffset = 0f;
+        ReadOnlyMemory<double> dashes = default;
+        if (penObj is not null)
+        {
+            ResolvePenFull(penObj, out strokeRgba, out strokeWidth, out cap, out join, out miter, out dashOffset, out dashes);
+        }
+
+        // Handle TileBrush (ImageBrush / DrawingBrush) on rectangles cleanly.
+        if (brushObj is IPortableTileBrushSource tileSrc && tileSrc.TryGetPortableTileBrush(out PortableTileBrush tileBrush))
+        {
+            bool clipRounded = rx > 0f || ry > 0f;
+            if (clipRounded)
+            {
+                sink.PushClipRect(x, y, w, h, rx, ry);
+            }
+
+            float opacity = Math.Clamp(SanitizeFloat(tileBrush.Opacity, 1f), 0f, 1f);
+            if (tileBrush.Kind == PortableTileBrushKind.Image && tileBrush.Content is not null)
+            {
+                EmitImageSource(tileBrush.Content, x, y, w, h, opacity, sink, resourceResolver, depth);
+            }
+            else if (tileBrush.Kind == PortableTileBrushKind.Drawing && tileBrush.Content is not null)
+            {
+                EmitDrawingScaledToRect(tileBrush.Content, x, y, w, h, opacity, sink, resourceResolver, depth);
+            }
+
+            if (clipRounded)
+            {
+                sink.Pop(1u);
+            }
+
+            if (strokeRgba != 0u && strokeWidth > 0f)
+            {
+                EmitRectStrokeOnly(x, y, w, h, rx, ry, strokeRgba, strokeWidth, cap, join, miter, dashOffset, dashes, sink);
+            }
+            return;
+        }
+
+        PortableBrush? fillBrush = TryResolvePortableBrush(brushObj);
+        if (fillBrush is not null && fillBrush.Kind == PortableBrushKind.LinearGradient && fillBrush.GradientStops.Length > 0)
+        {
+            EmitLinearGradientRect(x, y, w, h, rx, ry, fillBrush, sink);
+            if (strokeRgba != 0u && strokeWidth > 0f)
+            {
+                EmitRectStrokeOnly(x, y, w, h, rx, ry, strokeRgba, strokeWidth, cap, join, miter, dashOffset, dashes, sink);
+            }
+            return;
+        }
+
+        if (fillBrush is not null && fillBrush.Kind == PortableBrushKind.RadialGradient && fillBrush.GradientStops.Length > 0)
+        {
+            EmitRadialGradientRect(x, y, w, h, rx, ry, fillBrush, sink);
+            if (strokeRgba != 0u && strokeWidth > 0f)
+            {
+                EmitRectStrokeOnly(x, y, w, h, rx, ry, strokeRgba, strokeWidth, cap, join, miter, dashOffset, dashes, sink);
+            }
+            return;
+        }
+
+        uint fillRgba = fillBrush is null ? 0u : ExtractSolidColorOrFallback(fillBrush);
+        if (fillRgba == 0u && (strokeRgba == 0u || strokeWidth <= 0f))
+        {
+            return;
+        }
+
+        bool hasExtStroke = strokeRgba != 0u && strokeWidth > 0f &&
+                            (!dashes.IsEmpty || (join != 0u && rx <= 0f && ry <= 0f));
+        if (hasExtStroke)
+        {
+            float[]? rented = null;
+            Span<float> dashBuf = dashes.Length <= 16
+                ? stackalloc float[dashes.Length]
+                : (rented = ArrayPool<float>.Shared.Rent(dashes.Length)).AsSpan(0, dashes.Length);
+            try
+            {
+                ReadOnlySpan<double> dSpan = dashes.Span;
+                for (int i = 0; i < dSpan.Length; i++)
+                {
+                    dashBuf[i] = (float)dSpan[i];
+                }
+
+                float r = MathF.Max(rx, ry);
+                sink.DrawRoundedRectExt(x, y, w, h, r, r, r, r, fillRgba, strokeRgba, strokeWidth, cap, join, miter, dashOffset, dashBuf);
+            }
+            finally
+            {
+                if (rented is not null) ArrayPool<float>.Shared.Return(rented);
+            }
+        }
+        else
+        {
+            sink.DrawRectangle(x, y, w, h, fillRgba, strokeRgba, strokeWidth, rx, ry);
+        }
+    }
+
+    private static void EmitRectStrokeOnly(
+        float x, float y, float w, float h, float rx, float ry,
+        uint strokeRgba, float strokeWidth,
+        LibreWpfLineCap cap, uint join, float miter, float dashOffset, ReadOnlyMemory<double> dashes,
+        ILibreWpfDrawingSink sink)
+    {
+        if (!dashes.IsEmpty || (join != 0u && rx <= 0f && ry <= 0f))
+        {
+            float[]? rented = null;
+            Span<float> dashBuf = dashes.Length <= 16
+                ? stackalloc float[dashes.Length]
+                : (rented = ArrayPool<float>.Shared.Rent(dashes.Length)).AsSpan(0, dashes.Length);
+            try
+            {
+                ReadOnlySpan<double> dSpan = dashes.Span;
+                for (int i = 0; i < dSpan.Length; i++) dashBuf[i] = (float)dSpan[i];
+                float r = MathF.Max(rx, ry);
+                sink.DrawRoundedRectExt(x, y, w, h, r, r, r, r, 0u, strokeRgba, strokeWidth, cap, join, miter, dashOffset, dashBuf);
+            }
+            finally
+            {
+                if (rented is not null) ArrayPool<float>.Shared.Return(rented);
+            }
+        }
+        else
+        {
+            sink.DrawRectangle(x, y, w, h, 0u, strokeRgba, strokeWidth, rx, ry);
+        }
+    }
+
+    private static void RecordGeometryWithPen(
+        object geometry,
+        object? brushObj,
+        PortableBrush? fillBrush,
+        object? penObj,
+        ILibreWpfDrawingSink sink,
+        ILibreWpfResourceResolver? resourceResolver,
+        int depth)
+    {
+        uint strokeRgba = 0u;
+        float strokeWidth = 0f;
+        LibreWpfLineCap strokeCap = LibreWpfLineCap.Flat;
+        uint strokeJoin = 0u;
+        float miterLimit = 10f;
+        float dashOffset = 0f;
+        ReadOnlyMemory<double> dashes = default;
+        if (penObj is not null)
+        {
+            ResolvePenFull(penObj, out strokeRgba, out strokeWidth, out strokeCap, out strokeJoin, out miterLimit, out dashOffset, out dashes);
+        }
+
         if (geometry is IPortablePrimitiveGeometrySource primSource &&
             primSource.TryGetPortablePrimitiveGeometry(out PortablePrimitiveGeometry prim))
         {
@@ -834,45 +1498,38 @@ public sealed class PortableVisualTreeWalker : IDisposable
             switch (prim.Kind)
             {
                 case PortablePrimitiveGeometryKind.Rectangle:
-                {
-                    float x = SanitizeFloat(prim.Rect.X, 0f);
-                    float y = SanitizeFloat(prim.Rect.Y, 0f);
-                    float w = SanitizeFloat(prim.Rect.Width, 0f);
-                    float h = SanitizeFloat(prim.Rect.Height, 0f);
-                    float rx = SanitizeFloat(prim.RadiusX, 0f);
-                    float ry = SanitizeFloat(prim.RadiusY, 0f);
-
-                    if (fillBrush is not null && fillBrush.Kind == PortableBrushKind.LinearGradient &&
-                        fillBrush.GradientStops.Length > 0)
-                    {
-                        EmitLinearGradientRect(x, y, w, h, rx, ry, fillBrush, sink);
-                        if (strokeRgba != 0u && strokeWidth > 0f)
-                        {
-                            sink.DrawRectangle(x, y, w, h, 0u, strokeRgba, strokeWidth, rx, ry);
-                        }
-                    }
-                    else
-                    {
-                        uint fillRgba = fillBrush is null ? 0u : ExtractSolidColorOrFallback(fillBrush);
-                        sink.DrawRectangle(x, y, w, h, fillRgba, strokeRgba, strokeWidth, rx, ry);
-                    }
+                    EmitRectWithResources(
+                        SanitizeFloat(prim.Rect.X, 0f),
+                        SanitizeFloat(prim.Rect.Y, 0f),
+                        SanitizeFloat(prim.Rect.Width, 0f),
+                        SanitizeFloat(prim.Rect.Height, 0f),
+                        SanitizeFloat(prim.RadiusX, 0f),
+                        SanitizeFloat(prim.RadiusY, 0f),
+                        brushObj,
+                        penObj,
+                        sink,
+                        resourceResolver,
+                        depth);
                     break;
-                }
+
                 case PortablePrimitiveGeometryKind.Ellipse:
                 {
                     uint fillRgba = fillBrush is null ? 0u : ExtractSolidColorOrFallback(fillBrush);
-                    sink.DrawEllipse(
-                        SanitizeFloat(prim.Point1.X, 0f),
-                        SanitizeFloat(prim.Point1.Y, 0f),
-                        SanitizeFloat(prim.RadiusX, 0f),
-                        SanitizeFloat(prim.RadiusY, 0f),
-                        fillRgba,
-                        strokeRgba,
-                        strokeWidth);
+                    if (fillRgba != 0u || (strokeRgba != 0u && strokeWidth > 0f))
+                    {
+                        sink.DrawEllipse(
+                            SanitizeFloat(prim.Point1.X, 0f),
+                            SanitizeFloat(prim.Point1.Y, 0f),
+                            SanitizeFloat(prim.RadiusX, 0f),
+                            SanitizeFloat(prim.RadiusY, 0f),
+                            fillRgba,
+                            strokeRgba,
+                            strokeWidth);
+                    }
                     break;
                 }
+
                 case PortablePrimitiveGeometryKind.Line:
-                {
                     if (strokeRgba != 0u && strokeWidth > 0f)
                     {
                         sink.DrawLine(
@@ -885,7 +1542,6 @@ public sealed class PortableVisualTreeWalker : IDisposable
                             strokeCap);
                     }
                     break;
-                }
             }
 
             if (pushedTransform)
@@ -900,22 +1556,311 @@ public sealed class PortableVisualTreeWalker : IDisposable
             pathSource.TryGetPortableGeometryPath(out PortableGeometryPath path) &&
             resourceResolver.TryResolveGeometry(path, out ulong geomHandle))
         {
-            uint fillRgba = fillBrush is null ? 0u : ExtractSolidColorOrFallback(fillBrush);
-            sink.DrawGeometry(geomHandle, fillRgba, strokeRgba, strokeWidth);
+            PortableRect bounds = path.Bounds;
+            bool drewGradient = false;
+            if (fillBrush is not null && fillBrush.Kind == PortableBrushKind.LinearGradient && fillBrush.GradientStops.Length > 0)
+            {
+                EmitLinearGradientGeometry(geomHandle, bounds, fillBrush, sink);
+                drewGradient = true;
+            }
+            else if (fillBrush is not null && fillBrush.Kind == PortableBrushKind.RadialGradient && fillBrush.GradientStops.Length > 0)
+            {
+                EmitRadialGradientGeometry(geomHandle, bounds, fillBrush, sink);
+                drewGradient = true;
+            }
+
+            uint fillRgba = drewGradient || fillBrush is null ? 0u : ExtractSolidColorOrFallback(fillBrush);
+            bool hasExtStroke = strokeRgba != 0u && strokeWidth > 0f &&
+                                (!dashes.IsEmpty || strokeCap != LibreWpfLineCap.Flat || strokeJoin != 0u);
+            if (hasExtStroke)
+            {
+                if (fillRgba != 0u)
+                {
+                    sink.DrawGeometry(geomHandle, fillRgba, 0u, 0f);
+                }
+
+                float[]? rented = null;
+                Span<float> dashBuf = dashes.Length <= 16
+                    ? stackalloc float[dashes.Length]
+                    : (rented = ArrayPool<float>.Shared.Rent(dashes.Length)).AsSpan(0, dashes.Length);
+                try
+                {
+                    ReadOnlySpan<double> dSpan = dashes.Span;
+                    for (int i = 0; i < dSpan.Length; i++) dashBuf[i] = (float)dSpan[i];
+                    sink.DrawStrokeGeometryExt(geomHandle, strokeRgba, strokeWidth, strokeCap, strokeJoin, miterLimit, dashOffset, dashBuf);
+                }
+                finally
+                {
+                    if (rented is not null) ArrayPool<float>.Shared.Return(rented);
+                }
+            }
+            else if (fillRgba != 0u || (strokeRgba != 0u && strokeWidth > 0f))
+            {
+                sink.DrawGeometry(geomHandle, fillRgba, strokeRgba, strokeWidth);
+            }
         }
     }
 
-    private static void EmitLinearGradientRect(
-        float x,
-        float y,
-        float w,
-        float h,
-        float rx,
-        float ry,
-        PortableBrush brush,
+    private static void EmitImageSource(
+        object imageSource,
+        float dstX,
+        float dstY,
+        float dstW,
+        float dstH,
+        float opacity,
+        ILibreWpfDrawingSink sink,
+        ILibreWpfResourceResolver? resourceResolver,
+        int depth)
+    {
+        if (imageSource is IPortableDrawingImageSource drawingImageSrc &&
+            drawingImageSrc.TryGetPortableDrawingImage(out object? innerDrawing) &&
+            innerDrawing is not null)
+        {
+            EmitDrawingScaledToRect(innerDrawing, dstX, dstY, dstW, dstH, opacity, sink, resourceResolver, depth);
+            return;
+        }
+
+        if (resourceResolver is not null &&
+            resourceResolver.TryResolveBitmap(imageSource, out ulong bitmapHandle, out uint bw, out uint bh) &&
+            bw > 0u && bh > 0u)
+        {
+            sink.DrawBitmap(bitmapHandle, 0f, 0f, bw, bh, dstX, dstY, dstW, dstH, opacity);
+        }
+    }
+
+    private static void EmitDrawingScaledToRect(
+        object innerDrawing,
+        float dstX,
+        float dstY,
+        float dstW,
+        float dstH,
+        float opacity,
+        ILibreWpfDrawingSink sink,
+        ILibreWpfResourceResolver? resourceResolver,
+        int depth)
+    {
+        if (dstW <= 0f || dstH <= 0f) return;
+        uint pushed = 0u;
+        if (innerDrawing is IPortableDrawingBoundsSource boundsSrc &&
+            boundsSrc.TryGetPortableDrawingBounds(out PortableRect srcBounds) &&
+            !srcBounds.IsEmpty && srcBounds.Width > 1e-4 && srcBounds.Height > 1e-4)
+        {
+            float sx = dstW / (float)srcBounds.Width;
+            float sy = dstH / (float)srcBounds.Height;
+            float tx = dstX - (float)srcBounds.X * sx;
+            float ty = dstY - (float)srcBounds.Y * sy;
+            sink.PushTransform(sx, 0f, 0f, sy, tx, ty);
+            pushed++;
+        }
+        else if (dstX != 0f || dstY != 0f)
+        {
+            sink.PushTransform(1f, 0f, 0f, 1f, dstX, dstY);
+            pushed++;
+        }
+
+        if (opacity < 1f)
+        {
+            sink.PushOpacity(opacity);
+            pushed++;
+        }
+
+        RecordPortableDrawing(innerDrawing, sink, resourceResolver, depth + 1);
+
+        if (pushed > 0u)
+        {
+            sink.Pop(pushed);
+        }
+    }
+
+    private static void EmitGlyphRunObject(
+        object glyphRunObj,
+        uint fgRgba,
+        ILibreWpfDrawingSink sink,
+        ILibreWpfResourceResolver resourceResolver)
+    {
+        if (glyphRunObj is PortableNativeGlyphRun directNativeRun &&
+            resourceResolver.TryResolveNativeGlyphRun(directNativeRun, out ulong directNativeHandle))
+        {
+            EmitNativeGlyphRunHandle(in directNativeRun, directNativeHandle, fgRgba, sink);
+            return;
+        }
+
+        if (glyphRunObj is PortableGlyphRun directRun &&
+            resourceResolver.TryResolveGlyphRun(directRun, out ulong directHandle))
+        {
+            EmitPortableGlyphRunHandle(directRun, directHandle, fgRgba, sink);
+            return;
+        }
+
+        if (glyphRunObj is IPortableNativeGlyphRunSource nativeRunSource &&
+            nativeRunSource.TryGetPortableNativeGlyphRun(out PortableNativeGlyphRun nativeRun) &&
+            resourceResolver.TryResolveNativeGlyphRun(nativeRun, out ulong nativeHandle))
+        {
+            EmitNativeGlyphRunHandle(in nativeRun, nativeHandle, fgRgba, sink);
+            return;
+        }
+
+        if (glyphRunObj is IPortableGlyphRunSource glyphRunSource &&
+            glyphRunSource.TryGetPortableGlyphRun(out PortableGlyphRun glyphRun) &&
+            resourceResolver.TryResolveGlyphRun(glyphRun, out ulong glyphHandle))
+        {
+            EmitPortableGlyphRunHandle(glyphRun, glyphHandle, fgRgba, sink);
+        }
+    }
+
+    private static void EmitPortableGlyphRunHandle(
+        PortableGlyphRun glyphRun,
+        ulong glyphHandle,
+        uint fgRgba,
         ILibreWpfDrawingSink sink)
     {
-        float x0, y0, x1, y1;
+        bool pushedTx = false;
+        if (glyphRun.HasTransform && !glyphRun.Transform.IsIdentity)
+        {
+            sink.PushTransform(
+                SanitizeFloat(glyphRun.Transform.M11, 1f), SanitizeFloat(glyphRun.Transform.M12, 0f),
+                SanitizeFloat(glyphRun.Transform.M21, 0f), SanitizeFloat(glyphRun.Transform.M22, 1f),
+                SanitizeFloat(glyphRun.Transform.OffsetX, 0f), SanitizeFloat(glyphRun.Transform.OffsetY, 0f));
+            pushedTx = true;
+        }
+
+        sink.DrawGlyphRun(
+            glyphHandle,
+            SanitizeFloat(glyphRun.BaselineOrigin.X, 0f),
+            SanitizeFloat(glyphRun.BaselineOrigin.Y, 0f),
+            fgRgba);
+
+        if (pushedTx) sink.Pop(1u);
+    }
+
+    private static void EmitNativeGlyphRunHandle(
+        in PortableNativeGlyphRun nativeRun,
+        ulong nativeHandle,
+        uint fgRgba,
+        ILibreWpfDrawingSink sink)
+    {
+        bool pushedTx = false;
+        if (nativeRun.HasTransform && !nativeRun.Transform.IsIdentity)
+        {
+            var m = nativeRun.Transform;
+            sink.PushTransform(m.M11, m.M12, m.M21, m.M22, m.M41, m.M42);
+            pushedTx = true;
+        }
+
+        sink.DrawGlyphRun(nativeHandle, nativeRun.BaselineOrigin.X, nativeRun.BaselineOrigin.Y, fgRgba);
+
+        if (pushedTx) sink.Pop(1u);
+    }
+
+    private static uint PushOpacityMaskBrush(
+        object? maskObj,
+        float bx,
+        float by,
+        float bw,
+        float bh,
+        ILibreWpfDrawingSink sink,
+        ILibreWpfResourceResolver? resourceResolver)
+    {
+        if (maskObj is null) return 0u;
+        if (maskObj is IPortableTileBrushSource tileSrc &&
+            tileSrc.TryGetPortableTileBrush(out PortableTileBrush tileBrush) &&
+            tileBrush.Kind == PortableTileBrushKind.Image &&
+            tileBrush.Content is not null &&
+            resourceResolver is not null &&
+            resourceResolver.TryResolveBitmap(tileBrush.Content, out ulong bmpHandle, out _, out _))
+        {
+            sink.PushOpacityMaskBitmap(bmpHandle, bx, by, bw, bh, Math.Clamp(SanitizeFloat(tileBrush.Opacity, 1f), 0f, 1f));
+            return 1u;
+        }
+
+        PortableBrush? brush = TryResolvePortableBrush(maskObj);
+        if (brush is null) return 0u;
+
+        if (brush.Kind == PortableBrushKind.SolidColor)
+        {
+            float alpha = (brush.Color.A / 255f) * Math.Clamp(SanitizeFloat(brush.Opacity, 1f), 0f, 1f);
+            sink.PushOpacity(alpha);
+            return 1u;
+        }
+
+        if (brush.Kind == PortableBrushKind.LinearGradient && brush.GradientStops.Length > 0)
+        {
+            ComputeLinearEndpoints(bx, by, bw, bh, brush, out float x0, out float y0, out float x1, out float y1);
+            int stopCount = brush.GradientStops.Length;
+            Span<LibreWpfGradientStop> stops = stopCount <= 16
+                ? stackalloc LibreWpfGradientStop[stopCount]
+                : new LibreWpfGradientStop[stopCount];
+            PopulateStops(brush, stops);
+            sink.PushOpacityMaskGradient(bx, by, bw, bh, x0, y0, x1, y1, stops, (uint)brush.SpreadMethod);
+            return 1u;
+        }
+
+        sink.PushOpacity(Math.Clamp(SanitizeFloat(brush.Opacity, 1f), 0f, 1f));
+        return 1u;
+    }
+
+    private static void EmitLinearGradientRect(
+        float x, float y, float w, float h, float rx, float ry,
+        PortableBrush brush, ILibreWpfDrawingSink sink)
+    {
+        ComputeLinearEndpoints(x, y, w, h, brush, out float x0, out float y0, out float x1, out float y1);
+        int stopCount = brush.GradientStops.Length;
+        Span<LibreWpfGradientStop> stops = stopCount <= 16
+            ? stackalloc LibreWpfGradientStop[stopCount]
+            : new LibreWpfGradientStop[stopCount];
+        PopulateStops(brush, stops);
+        sink.DrawLinearGradientRectangle(x, y, w, h, rx, ry, x0, y0, x1, y1, stops);
+    }
+
+    private static void EmitRadialGradientRect(
+        float x, float y, float w, float h, float rx, float ry,
+        PortableBrush brush, ILibreWpfDrawingSink sink)
+    {
+        ComputeRadialParams(x, y, w, h, brush, out float cx, out float cy, out float ox, out float oy, out float grx, out float gry);
+        int stopCount = brush.GradientStops.Length;
+        Span<LibreWpfGradientStop> stops = stopCount <= 16
+            ? stackalloc LibreWpfGradientStop[stopCount]
+            : new LibreWpfGradientStop[stopCount];
+        PopulateStops(brush, stops);
+        sink.DrawRadialGradientRectangle(x, y, w, h, rx, ry, cx, cy, ox, oy, grx, gry, stops, (uint)brush.SpreadMethod);
+    }
+
+    private static void EmitLinearGradientGeometry(
+        ulong geomHandle, PortableRect bounds, PortableBrush brush, ILibreWpfDrawingSink sink)
+    {
+        float bx = bounds.IsEmpty ? 0f : SanitizeFloat(bounds.X, 0f);
+        float by = bounds.IsEmpty ? 0f : SanitizeFloat(bounds.Y, 0f);
+        float bw = bounds.IsEmpty ? 1f : SanitizeFloat(bounds.Width, 1f);
+        float bh = bounds.IsEmpty ? 1f : SanitizeFloat(bounds.Height, 1f);
+        ComputeLinearEndpoints(bx, by, bw, bh, brush, out float x0, out float y0, out float x1, out float y1);
+        int stopCount = brush.GradientStops.Length;
+        Span<LibreWpfGradientStop> stops = stopCount <= 16
+            ? stackalloc LibreWpfGradientStop[stopCount]
+            : new LibreWpfGradientStop[stopCount];
+        PopulateStops(brush, stops);
+        sink.DrawLinearGradientGeometry(geomHandle, x0, y0, x1, y1, stops, (uint)brush.SpreadMethod);
+    }
+
+    private static void EmitRadialGradientGeometry(
+        ulong geomHandle, PortableRect bounds, PortableBrush brush, ILibreWpfDrawingSink sink)
+    {
+        float bx = bounds.IsEmpty ? 0f : SanitizeFloat(bounds.X, 0f);
+        float by = bounds.IsEmpty ? 0f : SanitizeFloat(bounds.Y, 0f);
+        float bw = bounds.IsEmpty ? 1f : SanitizeFloat(bounds.Width, 1f);
+        float bh = bounds.IsEmpty ? 1f : SanitizeFloat(bounds.Height, 1f);
+        ComputeRadialParams(bx, by, bw, bh, brush, out float cx, out float cy, out float ox, out float oy, out float grx, out float gry);
+        int stopCount = brush.GradientStops.Length;
+        Span<LibreWpfGradientStop> stops = stopCount <= 16
+            ? stackalloc LibreWpfGradientStop[stopCount]
+            : new LibreWpfGradientStop[stopCount];
+        PopulateStops(brush, stops);
+        sink.DrawRadialGradientGeometry(geomHandle, cx, cy, ox, oy, grx, gry, stops, (uint)brush.SpreadMethod);
+    }
+
+    private static void ComputeLinearEndpoints(
+        float x, float y, float w, float h, PortableBrush brush,
+        out float x0, out float y0, out float x1, out float y1)
+    {
         if (brush.MappingMode == PortableBrushMappingMode.RelativeToBoundingBox)
         {
             x0 = x + SanitizeFloat(brush.StartPoint.X, 0f) * w;
@@ -930,25 +1875,122 @@ public sealed class PortableVisualTreeWalker : IDisposable
             x1 = SanitizeFloat(brush.EndPoint.X, w);
             y1 = SanitizeFloat(brush.EndPoint.Y, h);
         }
+    }
 
-        int stopCount = brush.GradientStops.Length;
-        Span<LibreWpfGradientStop> stops = stopCount <= 16
-            ? stackalloc LibreWpfGradientStop[stopCount]
-            : new LibreWpfGradientStop[stopCount];
+    private static void ComputeRadialParams(
+        float x, float y, float w, float h, PortableBrush brush,
+        out float cx, out float cy, out float ox, out float oy, out float grx, out float gry)
+    {
+        if (brush.MappingMode == PortableBrushMappingMode.RelativeToBoundingBox)
+        {
+            cx = x + SanitizeFloat(brush.Center.X, 0.5f) * w;
+            cy = y + SanitizeFloat(brush.Center.Y, 0.5f) * h;
+            ox = x + SanitizeFloat(brush.GradientOrigin.X, 0.5f) * w;
+            oy = y + SanitizeFloat(brush.GradientOrigin.Y, 0.5f) * h;
+            grx = Math.Max(0.001f, SanitizeFloat(brush.RadiusX, 0.5f) * w);
+            gry = Math.Max(0.001f, SanitizeFloat(brush.RadiusY, 0.5f) * h);
+        }
+        else
+        {
+            cx = SanitizeFloat(brush.Center.X, x + w * 0.5f);
+            cy = SanitizeFloat(brush.Center.Y, y + h * 0.5f);
+            ox = SanitizeFloat(brush.GradientOrigin.X, cx);
+            oy = SanitizeFloat(brush.GradientOrigin.Y, cy);
+            grx = Math.Max(0.001f, SanitizeFloat(brush.RadiusX, w * 0.5f));
+            gry = Math.Max(0.001f, SanitizeFloat(brush.RadiusY, h * 0.5f));
+        }
+    }
 
-        for (int i = 0; i < stopCount; i++)
+    private static void PopulateStops(PortableBrush brush, Span<LibreWpfGradientStop> dst)
+    {
+        for (int i = 0; i < dst.Length; i++)
         {
             PortableGradientStop s = brush.GradientStops[i];
-            stops[i] = new LibreWpfGradientStop(
+            dst[i] = new LibreWpfGradientStop(
                 Math.Clamp(SanitizeFloat(s.Offset, 0f), 0f, 1f),
                 LibreWpfColor.FromPortableColor(s.Color, brush.Opacity));
         }
-
-        sink.DrawLinearGradientRectangle(x, y, w, h, rx, ry, x0, y0, x1, y1, stops);
     }
 
-    private static void ResolveBounds(object visual, out float x, out float y, out float w, out float h)
+    private static object? ResolveResource(IReadOnlyList<object?> resources, uint token)
     {
+        if (token == 0u || token > (uint)resources.Count) return null;
+        return resources[(int)token - 1];
+    }
+
+    private static void TryReadAnimatedDouble(IReadOnlyList<object?> resources, uint token, ref double value)
+    {
+        if (ResolveResource(resources, token) is IPortableDoubleAnimationValueSource src &&
+            src.TryGetPortableDoubleAnimationValue(out double v) && double.IsFinite(v))
+        {
+            value = v;
+        }
+    }
+
+    private static void TryReadAnimatedPoint(IReadOnlyList<object?> resources, uint token, ref double x, ref double y)
+    {
+        if (ResolveResource(resources, token) is IPortablePointAnimationValueSource src &&
+            src.TryGetPortablePointAnimationValue(out PortablePoint p))
+        {
+            x = p.X;
+            y = p.Y;
+        }
+    }
+
+    private static void TryReadAnimatedRect(IReadOnlyList<object?> resources, uint token, ref double x, ref double y, ref double w, ref double h)
+    {
+        if (ResolveResource(resources, token) is IPortableRectAnimationValueSource src &&
+            src.TryGetPortableRectAnimationValue(out PortableRect r) && !r.IsEmpty)
+        {
+            x = r.X;
+            y = r.Y;
+            w = r.Width;
+            h = r.Height;
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static double ReadDouble(ReadOnlySpan<byte> payload, int offset)
+        => BitConverter.Int64BitsToDouble(BinaryPrimitives.ReadInt64LittleEndian(payload.Slice(offset, 8)));
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static float ReadSingle(ReadOnlySpan<byte> payload, int offset)
+        => BitConverter.Int32BitsToSingle(BinaryPrimitives.ReadInt32LittleEndian(payload.Slice(offset, 4)));
+
+    private static PortableBrush? TryResolvePortableBrush(object? brushObj)
+    {
+        if (brushObj is IPortableBrushSource src && src.TryGetPortableBrush(out PortableBrush brush))
+        {
+            return brush;
+        }
+        return null;
+    }
+
+    private static uint ExtractBrushSolidColor(object? brushObj)
+    {
+        PortableBrush? brush = TryResolvePortableBrush(brushObj);
+        return brush is null ? 0u : ExtractSolidColorOrFallback(brush);
+    }
+
+    private static void ResolveBounds(
+        object visual,
+        PortableVisualLayoutState? layoutState,
+        out float x,
+        out float y,
+        out float w,
+        out float h)
+    {
+        // Fast O(1) path for laid-out UIElements: avoids WPF's O(N^2) VisualDescendantBounds walk.
+        if (layoutState is not null && layoutState.HasRenderSize &&
+            layoutState.RenderSize.Width > 0.0 && layoutState.RenderSize.Height > 0.0)
+        {
+            x = 0f;
+            y = 0f;
+            w = SanitizeFloat(layoutState.RenderSize.Width, 0f);
+            h = SanitizeFloat(layoutState.RenderSize.Height, 0f);
+            return;
+        }
+
         if (visual is IPortableVisualBoundsSource boundsSource &&
             boundsSource.TryGetPortableVisualBounds(out PortableVisualBounds vb))
         {
@@ -970,14 +2012,12 @@ public sealed class PortableVisualTreeWalker : IDisposable
             }
         }
 
-        if (visual is IPortableVisualLayoutStateSource layoutSource &&
-            layoutSource.TryGetPortableVisualLayoutState(out PortableVisualLayoutState ls) &&
-            ls.HasRenderSize)
+        if (layoutState is not null && layoutState.HasRenderSize)
         {
             x = 0f;
             y = 0f;
-            w = SanitizeFloat(ls.RenderSize.Width, 0f);
-            h = SanitizeFloat(ls.RenderSize.Height, 0f);
+            w = SanitizeFloat(layoutState.RenderSize.Width, 0f);
+            h = SanitizeFloat(layoutState.RenderSize.Height, 0f);
             return;
         }
 
@@ -997,7 +2037,9 @@ public sealed class PortableVisualTreeWalker : IDisposable
         if (clipObj is IPortablePrimitiveGeometrySource primSource &&
             primSource.TryGetPortablePrimitiveGeometry(out PortablePrimitiveGeometry prim) &&
             prim.Kind == PortablePrimitiveGeometryKind.Rectangle &&
-            !prim.Rect.IsEmpty)
+            !prim.Rect.IsEmpty &&
+            Math.Abs(prim.Transform.M12) < 1e-6 && Math.Abs(prim.Transform.M21) < 1e-6 &&
+            Math.Abs(prim.Transform.M11 - 1.0) < 1e-6 && Math.Abs(prim.Transform.M22 - 1.0) < 1e-6)
         {
             x = SanitizeFloat(prim.Rect.X + prim.Transform.OffsetX, 0f);
             y = SanitizeFloat(prim.Rect.Y + prim.Transform.OffsetY, 0f);
@@ -1008,31 +2050,36 @@ public sealed class PortableVisualTreeWalker : IDisposable
             return true;
         }
 
-        if (clipObj is IPortableDrawingBoundsSource boundsSrc &&
-            boundsSrc.TryGetPortableDrawingBounds(out PortableRect rect) &&
-            !rect.IsEmpty)
-        {
-            x = SanitizeFloat(rect.X, 0f);
-            y = SanitizeFloat(rect.Y, 0f);
-            w = SanitizeFloat(rect.Width, 0f);
-            h = SanitizeFloat(rect.Height, 0f);
-            return true;
-        }
-
         return false;
     }
 
-    private static void ResolvePen(object penObj, out uint rgba8, out float width, out LibreWpfLineCap cap)
+    private static void ResolvePenFull(
+        object penObj,
+        out uint rgba8,
+        out float width,
+        out LibreWpfLineCap cap,
+        out uint join,
+        out float miterLimit,
+        out float dashOffset,
+        out ReadOnlyMemory<double> dashes)
     {
         rgba8 = 0u;
         width = 0f;
         cap = LibreWpfLineCap.Flat;
+        join = 0u;
+        miterLimit = 10f;
+        dashOffset = 0f;
+        dashes = default;
 
         if (penObj is IPortablePenSource penSource && penSource.TryGetPortablePen(out PortablePen pen))
         {
             rgba8 = ExtractSolidColorOrFallback(pen.Brush);
             width = SanitizeFloat(pen.Thickness, 0f);
             cap = MapLineCap(pen.StartLineCap);
+            join = (uint)pen.LineJoin;
+            miterLimit = SanitizeFloat(pen.MiterLimit, 10f);
+            dashOffset = SanitizeFloat(pen.DashOffset, 0f);
+            dashes = pen.DashArray;
             return;
         }
 
@@ -1045,6 +2092,10 @@ public sealed class PortableVisualTreeWalker : IDisposable
             }
             width = SanitizeFloat(state.Thickness, 0f);
             cap = MapLineCap(state.StartLineCap);
+            join = (uint)state.LineJoin;
+            miterLimit = SanitizeFloat(state.MiterLimit, 10f);
+            dashOffset = SanitizeFloat(state.DashOffset, 0f);
+            dashes = state.Dashes;
         }
     }
 
@@ -1185,6 +2236,7 @@ public sealed class PortableVisualTreeWalker : IDisposable
 
         public bool HasClip;
         public float ClipX, ClipY, ClipW, ClipH, ClipRx, ClipRy;
+        public ulong ClipGeometryHandle;
 
         public float BlurRadius;
         public bool HasDropShadow;
@@ -1195,7 +2247,9 @@ public sealed class PortableVisualTreeWalker : IDisposable
         public uint SolidColor;
 
         public bool ContentDirty;
+        public bool HasAnimatedContent;
         public object? LastContentObject;
+        public PortableRenderDataSnapshot? LastRenderDataSnapshot;
 
         public readonly List<uint> ChildIds = new();
         public readonly List<int> ChildZIndices = new();
@@ -1211,6 +2265,7 @@ public sealed class PortableVisualTreeWalker : IDisposable
             Kind = newKind;
             HasEmittedBounds = false;
             HasClip = false;
+            ClipGeometryHandle = 0UL;
             HasSolidColor = false;
             HasDropShadow = false;
             BlurRadius = 0f;
@@ -1220,7 +2275,9 @@ public sealed class PortableVisualTreeWalker : IDisposable
             ChildIds.Clear();
             ChildZIndices.Clear();
             ContentDirty = true;
+            HasAnimatedContent = false;
             LastContentObject = null;
+            LastRenderDataSnapshot = null;
         }
 
         public void DisposeSubscription()

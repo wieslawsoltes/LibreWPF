@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Runtime.CompilerServices;
 using FerroUI.Host.Interop;
 using LibreWPF.Hosting;
@@ -17,6 +18,7 @@ public sealed class FerroWpfPortableServices : IDisposable
     private readonly List<IDisposable> _registrations = new();
     private readonly FerroDisplayMetricsSource _displayMetrics;
     private readonly FerroTextFormattingService _textFormatting;
+    private readonly FerroDocumentFlowService _documentFlow;
     private readonly FerroGeometryOperationsService _geometryOperations;
     private readonly FerroPopupService _popupService;
     private readonly FerroWindowActivationBridge _windowActivation;
@@ -28,14 +30,17 @@ public sealed class FerroWpfPortableServices : IDisposable
         _provider = provider ?? throw new ArgumentNullException(nameof(provider));
         _displayMetrics = new FerroDisplayMetricsSource(provider);
         _textFormatting = new FerroTextFormattingService(provider);
+        _documentFlow = new FerroDocumentFlowService();
         _geometryOperations = new FerroGeometryOperationsService(provider);
         _popupService = new FerroPopupService(provider, _displayMetrics);
-        _windowActivation = new FerroWindowActivationBridge(provider);
+        _windowActivation = new FerroWindowActivationBridge(provider, _popupService);
     }
 
     public FerroDisplayMetricsSource DisplayMetrics => _displayMetrics;
 
     public FerroTextFormattingService TextFormatting => _textFormatting;
+
+    public FerroDocumentFlowService DocumentFlow => _documentFlow;
 
     public FerroGeometryOperationsService GeometryOperations => _geometryOperations;
 
@@ -53,6 +58,10 @@ public sealed class FerroWpfPortableServices : IDisposable
         // 2. Text Measurement / Formatting (ensure default + register override)
         PortableWpfServiceRegistry.EnsureTextFormatting(_textFormatting);
         _registrations.Add(PortableWpfServiceRegistry.RegisterTextFormatting(_textFormatting));
+
+        // 2b. FlowDocument / RichTextBox Block Flow Service
+        PortableWpfServiceRegistry.EnsureDocumentFlow(_documentFlow);
+        _registrations.Add(PortableWpfServiceRegistry.RegisterDocumentFlow(_documentFlow));
 
         // 3. Geometry Operations (ensure default + register override)
         PortableWpfServiceRegistry.EnsureGeometryOperations(_geometryOperations);
@@ -316,12 +325,14 @@ public sealed class FerroDisplayMetricsSource : IPortableDisplayMetricsSource
 }
 
 /// <summary>
-/// <see cref="IPortableTextFormatting"/> backed by <c>ferro_host_text_measure_utf8</c>
-/// (with deterministic fallback measurement when the native renderer is not loaded).
+/// <see cref="IPortableInlineTextFormatting"/> backed by <c>ferro_host_text_measure_utf8</c>
+/// and <see cref="FerroSfntTextShaper"/> (real zero-dependency TrueType/OpenType shaping,
+/// line breaking, alignment, inline objects, and ellipsis collapsing).
 /// </summary>
-public sealed class FerroTextFormattingService : IPortableTextFormatting
+public sealed class FerroTextFormattingService : IPortableInlineTextFormatting
 {
     private readonly FerroWpfBackendProvider _provider;
+    private readonly FerroSfntTextShaper _shaper = new();
 
     internal FerroTextFormattingService(FerroWpfBackendProvider provider)
     {
@@ -370,127 +381,13 @@ public sealed class FerroTextFormattingService : IPortableTextFormatting
     }
 
     public IPortableTextParagraph Format(in PortableTextParagraphRequest request)
-    {
-        ReadOnlySpan<char> text = request.Text.Span;
-        float fontSize = float.IsFinite(request.FontSize) && request.FontSize > 0f ? request.FontSize : 12f;
-        float maxWidth = float.IsFinite(request.MaximumWidth) && request.MaximumWidth > 0f ? request.MaximumWidth : 0f;
+        => _shaper.Format(in request);
 
-        LibreWpfTextMetrics measured = MeasureText(text, fontSize, maxWidth: maxWidth);
-        float lineHeight = float.IsFinite(request.LineHeight) && request.LineHeight > 0f
-            ? request.LineHeight
-            : (measured.LineHeight > 0f ? measured.LineHeight : fontSize * 1.2f);
-
-        int len = text.Length;
-        var glyphs = new PortableTextGlyph[len];
-        float avgAdvance = len > 0 && measured.Width > 0f
-            ? measured.Width / len
-            : fontSize * 0.6f;
-
-        float x = 0f;
-        for (int i = 0; i < len; i++)
-        {
-            glyphs[i] = new PortableTextGlyph(
-                GlyphId: text[i],
-                Cluster: i,
-                ClusterEnd: i + 1,
-                X: x,
-                Y: 0f,
-                Advance: avgAdvance,
-                BidiLevel: request.RightToLeft ? (sbyte)1 : (sbyte)0);
-            x += avgAdvance;
-        }
-
-        var lines = new[]
-        {
-            new PortableTextLineInfo(
-                GlyphStart: 0,
-                GlyphCount: len,
-                InputStart: 0,
-                InputEnd: len,
-                Width: measured.Width,
-                Y: 0f,
-                Height: lineHeight),
-        };
-
-        return new FerroTextParagraph(glyphs, lines);
-    }
-
-    private sealed class FerroTextParagraph : IPortableTextParagraph
-    {
-        private readonly PortableTextGlyph[] _glyphs;
-        private readonly PortableTextLineInfo[] _lines;
-
-        public FerroTextParagraph(PortableTextGlyph[] glyphs, PortableTextLineInfo[] lines)
-        {
-            _glyphs = glyphs;
-            _lines = lines;
-        }
-
-        public ReadOnlyMemory<PortableTextGlyph> Glyphs => _glyphs;
-
-        public ReadOnlyMemory<PortableTextLineInfo> Lines => _lines;
-
-        public PortableTextHit HitTest(int lineIndex, float distance)
-        {
-            if ((uint)lineIndex >= (uint)_lines.Length || _glyphs.Length == 0)
-            {
-                return new PortableTextHit(0, false);
-            }
-
-            if (distance <= 0f)
-            {
-                return new PortableTextHit(0, false);
-            }
-
-            for (int i = 0; i < _glyphs.Length; i++)
-            {
-                PortableTextGlyph g = _glyphs[i];
-                if (distance < g.X + g.Advance)
-                {
-                    bool trailing = distance >= g.X + g.Advance * 0.5f;
-                    return new PortableTextHit(g.Cluster, trailing);
-                }
-            }
-
-            return new PortableTextHit(_glyphs[^1].Cluster, true);
-        }
-
-        public float GetCaretDistance(int lineIndex, PortableTextHit hit)
-        {
-            if ((uint)lineIndex >= (uint)_lines.Length || _glyphs.Length == 0)
-            {
-                return 0f;
-            }
-
-            int idx = Math.Clamp(hit.Position, 0, _glyphs.Length - 1);
-            PortableTextGlyph g = _glyphs[idx];
-            return hit.Trailing ? g.X + g.Advance : g.X;
-        }
-
-        public int GetNextLogicalCaret(int lineIndex, int position, bool previous)
-        {
-            int max = _glyphs.Length;
-            return previous
-                ? Math.Max(0, position - 1)
-                : Math.Min(max, position + 1);
-        }
-
-        public int GetSelection(int lineIndex, int start, int end, Span<PortableRect> rectangles)
-        {
-            if ((uint)lineIndex >= (uint)_lines.Length || start >= end || rectangles.IsEmpty)
-            {
-                return 0;
-            }
-
-            float left = GetCaretDistance(lineIndex, new PortableTextHit(start, false));
-            float right = end >= _glyphs.Length
-                ? _lines[lineIndex].Width
-                : GetCaretDistance(lineIndex, new PortableTextHit(end, false));
-
-            rectangles[0] = new PortableRect(left, _lines[lineIndex].Y, Math.Max(0f, right - left), _lines[lineIndex].Height);
-            return 1;
-        }
-    }
+    public IPortableInlineTextParagraph FormatInline(
+        in PortableTextParagraphRequest request,
+        ReadOnlySpan<PortableTextStyleMetrics> styleMetrics,
+        ReadOnlySpan<PortableTextInlineObject> inlineObjects)
+        => _shaper.FormatInline(in request, styleMetrics, inlineObjects);
 }
 
 /// <summary>
@@ -505,6 +402,90 @@ public sealed class FerroGeometryOperationsService : IPortableGeometryOperations
     internal FerroGeometryOperationsService(FerroWpfBackendProvider provider)
     {
         _provider = provider;
+    }
+
+    public PortableRect GetRenderBounds(
+        PortableGeometryOperand geometry,
+        in PortablePenState pen,
+        PortableMatrix3x2 worldTransform,
+        double tolerance,
+        bool relativeTolerance,
+        bool skipHollows)
+    {
+        ArgumentNullException.ThrowIfNull(geometry);
+        PortableRect baseBounds = GetBounds(geometry, worldTransform, skipHollows: false);
+        if (baseBounds.IsEmpty)
+        {
+            return baseBounds;
+        }
+
+        double thickness = double.IsFinite(pen.Thickness) ? Math.Abs(pen.Thickness) : 0.0;
+        if (thickness <= 0.0)
+        {
+            return baseBounds;
+        }
+
+        double sx = Math.Sqrt(worldTransform.M11 * worldTransform.M11 + worldTransform.M12 * worldTransform.M12);
+        double sy = Math.Sqrt(worldTransform.M21 * worldTransform.M21 + worldTransform.M22 * worldTransform.M22);
+        if (!double.IsFinite(sx) || sx <= 0.0) sx = 1.0;
+        if (!double.IsFinite(sy) || sy <= 0.0) sy = 1.0;
+        double padX = thickness * 0.5 * sx;
+        double padY = thickness * 0.5 * sy;
+        return new PortableRect(
+            baseBounds.X - padX,
+            baseBounds.Y - padY,
+            baseBounds.Width + padX * 2.0,
+            baseBounds.Height + padY * 2.0);
+    }
+
+    public PortableGeometryRelation CompareFill(
+        PortableGeometryOperand first,
+        PortableGeometryOperand second,
+        double tolerance,
+        bool relativeTolerance)
+    {
+        ArgumentNullException.ThrowIfNull(first);
+        ArgumentNullException.ThrowIfNull(second);
+        FerroRenderer? renderer = _provider.TryGetOrCreateRenderer();
+        if (renderer is not null && !renderer.IsDisposed)
+        {
+            using FerroGeometry? a = BuildOperandGeometry(renderer, first, PortableMatrix3x2.Identity);
+            using FerroGeometry? b = BuildOperandGeometry(renderer, second, PortableMatrix3x2.Identity);
+            if (a is not null && b is not null)
+            {
+                using FerroGeometry inter = renderer.CombineGeometry(a, b, FerroHostGeometryCombineMode.Intersect);
+                FerroHostRectF ib = inter.GetBounds();
+                if (ib.Width <= 0f || ib.Height <= 0f)
+                {
+                    return PortableGeometryRelation.Disjoint;
+                }
+
+                using FerroGeometry aMinusB = renderer.CombineGeometry(a, b, FerroHostGeometryCombineMode.Exclude);
+                FerroHostRectF ab = aMinusB.GetBounds();
+                if (ab.Width <= 0f || ab.Height <= 0f)
+                {
+                    return PortableGeometryRelation.IsContained;
+                }
+
+                using FerroGeometry bMinusA = renderer.CombineGeometry(b, a, FerroHostGeometryCombineMode.Exclude);
+                FerroHostRectF ba = bMinusA.GetBounds();
+                if (ba.Width <= 0f || ba.Height <= 0f)
+                {
+                    return PortableGeometryRelation.Contains;
+                }
+
+                return PortableGeometryRelation.Overlap;
+            }
+        }
+
+        PortableRect r1 = ComputeFallbackBounds(first, PortableMatrix3x2.Identity);
+        PortableRect r2 = ComputeFallbackBounds(second, PortableMatrix3x2.Identity);
+        if (r1.IsEmpty || r2.IsEmpty) return PortableGeometryRelation.Disjoint;
+        if (r1.X + r1.Width <= r2.X || r2.X + r2.Width <= r1.X || r1.Y + r1.Height <= r2.Y || r2.Y + r2.Height <= r1.Y)
+        {
+            return PortableGeometryRelation.Disjoint;
+        }
+        return PortableGeometryRelation.Overlap;
     }
 
     public PortableRect GetBounds(PortableGeometryOperand geometry, PortableMatrix3x2 worldTransform, bool skipHollows)
@@ -576,7 +557,10 @@ public sealed class FerroGeometryOperationsService : IPortableGeometryOperations
         ArgumentNullException.ThrowIfNull(first);
         ArgumentNullException.ThrowIfNull(second);
 
+        PortableRect ba = ComputeFallbackBounds(first, resultTransform);
+        PortableRect bb = ComputeFallbackBounds(second, resultTransform);
         PortableRect combinedBounds = PortableRect.Empty;
+
         FerroRenderer? renderer = _provider.TryGetOrCreateRenderer();
         if (renderer is not null && !renderer.IsDisposed)
         {
@@ -593,38 +577,446 @@ public sealed class FerroGeometryOperationsService : IPortableGeometryOperations
                 };
                 using FerroGeometry combined = renderer.CombineGeometry(a, b, nativeMode);
                 FerroHostRectF bounds = combined.GetBounds();
-                combinedBounds = new PortableRect(bounds.X, bounds.Y, bounds.Width, bounds.Height);
+                if (float.IsFinite(bounds.Width) && float.IsFinite(bounds.Height) && bounds.Width > 0f && bounds.Height > 0f)
+                {
+                    combinedBounds = new PortableRect(bounds.X, bounds.Y, bounds.Width, bounds.Height);
+                }
             }
         }
 
-        if (combinedBounds.IsEmpty)
+        double flatTol = double.IsFinite(tolerance) && tolerance > 1e-4 ? tolerance : 0.25;
+        List<PortablePathFigure> figsA = FlattenOperandToPolygons(first, resultTransform, flatTol);
+        List<PortablePathFigure> figsB = FlattenOperandToPolygons(second, resultTransform, flatTol);
+        var outFigures = new List<PortablePathFigure>();
+        PortableFillRule outFillRule = PortableFillRule.Nonzero;
+
+        switch (mode)
         {
-            PortableRect ba = ComputeFallbackBounds(first, resultTransform);
-            PortableRect bb = ComputeFallbackBounds(second, resultTransform);
-            if (!ba.IsEmpty && !bb.IsEmpty)
+            case PortableGeometryCombineMode.Intersect:
             {
-                double x = Math.Min(ba.X, bb.X);
-                double y = Math.Min(ba.Y, bb.Y);
-                double r = Math.Max(ba.X + ba.Width, bb.X + bb.Width);
-                double bot = Math.Max(ba.Y + ba.Height, bb.Y + bb.Height);
-                combinedBounds = new PortableRect(x, y, r - x, bot - y);
+                if (!ba.IsEmpty && !bb.IsEmpty)
+                {
+                    if (TryExtractSingleAxisAlignedRect(figsA, out PortableRect ra) &&
+                        TryExtractSingleAxisAlignedRect(figsB, out PortableRect rb))
+                    {
+                        PortableRect inter = IntersectRects(ra, rb);
+                        if (!inter.IsEmpty)
+                        {
+                            outFigures.Add(MakeRectFigure(inter));
+                            combinedBounds = inter;
+                        }
+                        else
+                        {
+                            combinedBounds = PortableRect.Empty;
+                        }
+                    }
+                    else if (TryExtractSingleAxisAlignedRect(figsB, out PortableRect clipRect))
+                    {
+                        for (int i = 0; i < figsA.Count; i++)
+                        {
+                            PortablePathFigure? clipped = ClipPolygonToRect(figsA[i], clipRect);
+                            if (clipped is not null) outFigures.Add(clipped);
+                        }
+                    }
+                    else if (TryExtractSingleAxisAlignedRect(figsA, out PortableRect clipRectA))
+                    {
+                        for (int i = 0; i < figsB.Count; i++)
+                        {
+                            PortablePathFigure? clipped = ClipPolygonToRect(figsB[i], clipRectA);
+                            if (clipped is not null) outFigures.Add(clipped);
+                        }
+                    }
+                    else
+                    {
+                        PortableRect inter = !combinedBounds.IsEmpty ? combinedBounds : IntersectRects(ba, bb);
+                        if (!inter.IsEmpty)
+                        {
+                            outFigures.Add(MakeRectFigure(inter));
+                            combinedBounds = inter;
+                        }
+                    }
+                }
+                else
+                {
+                    combinedBounds = PortableRect.Empty;
+                }
+                break;
             }
-            else
-            {
-                combinedBounds = !ba.IsEmpty ? ba : bb;
-            }
+
+            case PortableGeometryCombineMode.Xor:
+                outFillRule = PortableFillRule.EvenOdd;
+                outFigures.AddRange(figsA);
+                outFigures.AddRange(figsB);
+                break;
+
+            case PortableGeometryCombineMode.Exclude:
+                if (TryExtractSingleAxisAlignedRect(figsA, out PortableRect ea) &&
+                    TryExtractSingleAxisAlignedRect(figsB, out PortableRect eb))
+                {
+                    AddRectDifferenceFigures(ea, eb, outFigures);
+                }
+                else
+                {
+                    outFillRule = PortableFillRule.EvenOdd;
+                    outFigures.AddRange(figsA);
+                    if (!ba.IsEmpty && !bb.IsEmpty)
+                    {
+                        PortableRect inter = IntersectRects(ba, bb);
+                        if (!inter.IsEmpty)
+                        {
+                            for (int i = 0; i < figsB.Count; i++)
+                            {
+                                PortablePathFigure? clipped = ClipPolygonToRect(figsB[i], ba);
+                                if (clipped is not null) outFigures.Add(clipped);
+                            }
+                        }
+                    }
+                }
+                break;
+
+            default: // Union
+                outFillRule = PortableFillRule.Nonzero;
+                outFigures.AddRange(figsA);
+                outFigures.AddRange(figsB);
+                break;
+        }
+
+        if (outFigures.Count == 0)
+        {
+            combinedBounds = PortableRect.Empty;
+        }
+        else if (combinedBounds.IsEmpty)
+        {
+            combinedBounds = ComputePolygonsBounds(outFigures);
         }
 
         return new PortableGeometryPath
         {
-            Kind = PortableGeometryPathKind.Combined,
-            FillRule = first.FillRule,
-            Transform = resultTransform,
+            Kind = PortableGeometryPathKind.Path,
+            FillRule = outFillRule,
+            Transform = PortableMatrix3x2.Identity,
             Bounds = combinedBounds,
-            PathA = first.Path,
-            PathB = second.Path,
-            CombineOperation = (int)mode,
+            Figures = outFigures.ToArray(),
         };
+    }
+
+    private static List<PortablePathFigure> FlattenOperandToPolygons(
+        PortableGeometryOperand operand,
+        in PortableMatrix3x2 worldTransform,
+        double tolerance)
+    {
+        var result = new List<PortablePathFigure>();
+        CollectFlattenedOperand(operand, worldTransform, tolerance, result);
+        return result;
+    }
+
+    private static void CollectFlattenedOperand(
+        PortableGeometryOperand operand,
+        in PortableMatrix3x2 worldTransform,
+        double tolerance,
+        List<PortablePathFigure> output)
+    {
+        switch (operand.Kind)
+        {
+            case PortableGeometryOperandKind.Path when operand.Path is not null:
+                FlattenPath(operand.Path, worldTransform, tolerance, output);
+                break;
+            case PortableGeometryOperandKind.Group:
+            case PortableGeometryOperandKind.Combined:
+            {
+                PortableMatrix3x2 combined = Multiply(operand.Transform, worldTransform);
+                for (int i = 0; i < operand.Children.Length; i++)
+                {
+                    CollectFlattenedOperand(operand.Children[i], combined, tolerance, output);
+                }
+                break;
+            }
+        }
+    }
+
+    private static void FlattenPath(
+        PortableGeometryPath path,
+        in PortableMatrix3x2 extraTransform,
+        double tolerance,
+        List<PortablePathFigure> output)
+    {
+        PortableMatrix3x2 m = Multiply(path.Transform, extraTransform);
+        if (path.Figures is null || path.Figures.Length == 0)
+        {
+            if (!path.Bounds.IsEmpty && path.Bounds.Width > 0 && path.Bounds.Height > 0)
+            {
+                PortablePoint p0 = TransformPt(m, path.Bounds.X, path.Bounds.Y);
+                PortablePoint p1 = TransformPt(m, path.Bounds.X + path.Bounds.Width, path.Bounds.Y);
+                PortablePoint p2 = TransformPt(m, path.Bounds.X + path.Bounds.Width, path.Bounds.Y + path.Bounds.Height);
+                PortablePoint p3 = TransformPt(m, path.Bounds.X, path.Bounds.Y + path.Bounds.Height);
+                output.Add(new PortablePathFigure
+                {
+                    StartPoint = p0,
+                    IsClosed = true,
+                    IsFilled = true,
+                    Segments =
+                    [
+                        PortablePathSegment.Line(p1, isSmoothJoin: false, isStroked: true),
+                        PortablePathSegment.Line(p2, isSmoothJoin: false, isStroked: true),
+                        PortablePathSegment.Line(p3, isSmoothJoin: false, isStroked: true),
+                    ],
+                });
+            }
+            return;
+        }
+
+        for (int fi = 0; fi < path.Figures.Length; fi++)
+        {
+            PortablePathFigure fig = path.Figures[fi];
+            if (!fig.IsFilled) continue;
+            PortablePoint start = TransformPt(m, fig.StartPoint.X, fig.StartPoint.Y);
+            PortablePoint cur = start;
+            var segs = new List<PortablePathSegment>(fig.Segments.Length * 2);
+
+            for (int si = 0; si < fig.Segments.Length; si++)
+            {
+                PortablePathSegment seg = fig.Segments[si];
+                switch (seg.Kind)
+                {
+                    case PortablePathSegmentKind.Line:
+                    {
+                        PortablePoint p1 = TransformPt(m, seg.Point1.X, seg.Point1.Y);
+                        segs.Add(PortablePathSegment.Line(p1, seg.IsSmoothJoin, seg.IsStroked));
+                        cur = p1;
+                        break;
+                    }
+                    case PortablePathSegmentKind.QuadraticBezier:
+                    {
+                        PortablePoint c = TransformPt(m, seg.Point1.X, seg.Point1.Y);
+                        PortablePoint end = TransformPt(m, seg.Point2.X, seg.Point2.Y);
+                        int steps = 8;
+                        for (int k = 1; k <= steps; k++)
+                        {
+                            double t = k / (double)steps;
+                            double u = 1.0 - t;
+                            double px = u * u * cur.X + 2 * u * t * c.X + t * t * end.X;
+                            double py = u * u * cur.Y + 2 * u * t * c.Y + t * t * end.Y;
+                            segs.Add(PortablePathSegment.Line(new PortablePoint(px, py), seg.IsSmoothJoin, seg.IsStroked));
+                        }
+                        cur = end;
+                        break;
+                    }
+                    case PortablePathSegmentKind.CubicBezier:
+                    {
+                        PortablePoint c1 = TransformPt(m, seg.Point1.X, seg.Point1.Y);
+                        PortablePoint c2 = TransformPt(m, seg.Point2.X, seg.Point2.Y);
+                        PortablePoint end = TransformPt(m, seg.Point3.X, seg.Point3.Y);
+                        int steps = 8;
+                        for (int k = 1; k <= steps; k++)
+                        {
+                            double t = k / (double)steps;
+                            double u = 1.0 - t;
+                            double px = u * u * u * cur.X + 3 * u * u * t * c1.X + 3 * u * t * t * c2.X + t * t * t * end.X;
+                            double py = u * u * u * cur.Y + 3 * u * u * t * c1.Y + 3 * u * t * t * c2.Y + t * t * t * end.Y;
+                            segs.Add(PortablePathSegment.Line(new PortablePoint(px, py), seg.IsSmoothJoin, seg.IsStroked));
+                        }
+                        cur = end;
+                        break;
+                    }
+                    default:
+                    {
+                        PortablePoint end = TransformPt(m, seg.Point1.X, seg.Point1.Y);
+                        segs.Add(PortablePathSegment.Line(end, seg.IsSmoothJoin, seg.IsStroked));
+                        cur = end;
+                        break;
+                    }
+                }
+            }
+
+            if (segs.Count > 0)
+            {
+                output.Add(new PortablePathFigure
+                {
+                    StartPoint = start,
+                    IsClosed = fig.IsClosed,
+                    IsFilled = true,
+                    Segments = segs.ToArray(),
+                });
+            }
+        }
+    }
+
+    private static PortablePoint TransformPt(in PortableMatrix3x2 m, double x, double y)
+        => new(x * m.M11 + y * m.M21 + m.OffsetX, x * m.M12 + y * m.M22 + m.OffsetY);
+
+    private static PortableRect IntersectRects(in PortableRect a, in PortableRect b)
+    {
+        if (a.IsEmpty || b.IsEmpty) return PortableRect.Empty;
+        double x0 = Math.Max(a.X, b.X);
+        double y0 = Math.Max(a.Y, b.Y);
+        double x1 = Math.Min(a.X + a.Width, b.X + b.Width);
+        double y1 = Math.Min(a.Y + a.Height, b.Y + b.Height);
+        return x1 > x0 && y1 > y0 ? new PortableRect(x0, y0, x1 - x0, y1 - y0) : PortableRect.Empty;
+    }
+
+    private static PortablePathFigure MakeRectFigure(in PortableRect r) => new()
+    {
+        StartPoint = new PortablePoint(r.X, r.Y),
+        IsClosed = true,
+        IsFilled = true,
+        Segments =
+        [
+            PortablePathSegment.Line(new PortablePoint(r.X + r.Width, r.Y), isSmoothJoin: false, isStroked: true),
+            PortablePathSegment.Line(new PortablePoint(r.X + r.Width, r.Y + r.Height), isSmoothJoin: false, isStroked: true),
+            PortablePathSegment.Line(new PortablePoint(r.X, r.Y + r.Height), isSmoothJoin: false, isStroked: true),
+        ],
+    };
+
+    private static void AddRectDifferenceFigures(in PortableRect a, in PortableRect b, List<PortablePathFigure> output)
+    {
+        PortableRect inter = IntersectRects(a, b);
+        if (inter.IsEmpty)
+        {
+            if (!a.IsEmpty && a.Width > 0 && a.Height > 0) output.Add(MakeRectFigure(a));
+            return;
+        }
+        double aRight = a.X + a.Width, aBot = a.Y + a.Height;
+        double iRight = inter.X + inter.Width, iBot = inter.Y + inter.Height;
+        // Top strip
+        if (inter.Y > a.Y) output.Add(MakeRectFigure(new PortableRect(a.X, a.Y, a.Width, inter.Y - a.Y)));
+        // Bottom strip
+        if (iBot < aBot) output.Add(MakeRectFigure(new PortableRect(a.X, iBot, a.Width, aBot - iBot)));
+        // Left middle strip
+        if (inter.X > a.X) output.Add(MakeRectFigure(new PortableRect(a.X, inter.Y, inter.X - a.X, inter.Height)));
+        // Right middle strip
+        if (iRight < aRight) output.Add(MakeRectFigure(new PortableRect(iRight, inter.Y, aRight - iRight, inter.Height)));
+    }
+
+    private static bool TryExtractSingleAxisAlignedRect(List<PortablePathFigure> figures, out PortableRect rect)
+    {
+        rect = PortableRect.Empty;
+        if (figures.Count != 1) return false;
+        PortablePathFigure fig = figures[0];
+        if (!fig.IsClosed || fig.Segments.Length is < 3 or > 4) return false;
+
+        var pts = new List<PortablePoint>(5) { fig.StartPoint };
+        for (int i = 0; i < fig.Segments.Length; i++)
+        {
+            if (fig.Segments[i].Kind != PortablePathSegmentKind.Line) return false;
+            PortablePoint p = fig.Segments[i].Point1;
+            if (i == fig.Segments.Length - 1 &&
+                Math.Abs(p.X - fig.StartPoint.X) < 1e-4 &&
+                Math.Abs(p.Y - fig.StartPoint.Y) < 1e-4)
+            {
+                break;
+            }
+            pts.Add(p);
+        }
+        if (pts.Count != 4) return false;
+
+        double minX = double.PositiveInfinity, minY = double.PositiveInfinity;
+        double maxX = double.NegativeInfinity, maxY = double.NegativeInfinity;
+        for (int i = 0; i < 4; i++)
+        {
+            minX = Math.Min(minX, pts[i].X);
+            minY = Math.Min(minY, pts[i].Y);
+            maxX = Math.Max(maxX, pts[i].X);
+            maxY = Math.Max(maxY, pts[i].Y);
+        }
+        for (int i = 0; i < 4; i++)
+        {
+            bool xOk = Math.Abs(pts[i].X - minX) < 1e-4 || Math.Abs(pts[i].X - maxX) < 1e-4;
+            bool yOk = Math.Abs(pts[i].Y - minY) < 1e-4 || Math.Abs(pts[i].Y - maxY) < 1e-4;
+            if (!xOk || !yOk) return false;
+        }
+        if (maxX <= minX || maxY <= minY) return false;
+        rect = new PortableRect(minX, minY, maxX - minX, maxY - minY);
+        return true;
+    }
+
+    private static PortablePathFigure? ClipPolygonToRect(PortablePathFigure fig, in PortableRect clip)
+    {
+        var poly = new List<PortablePoint>(fig.Segments.Length + 1) { fig.StartPoint };
+        for (int i = 0; i < fig.Segments.Length; i++)
+        {
+            poly.Add(fig.Segments[i].Point1);
+        }
+        double left = clip.X, right = clip.X + clip.Width, top = clip.Y, bottom = clip.Y + clip.Height;
+        poly = ClipHalfPlane(poly, p => p.X >= left, (a, b) => IntersectVertical(a, b, left));
+        poly = ClipHalfPlane(poly, p => p.X <= right, (a, b) => IntersectVertical(a, b, right));
+        poly = ClipHalfPlane(poly, p => p.Y >= top, (a, b) => IntersectHorizontal(a, b, top));
+        poly = ClipHalfPlane(poly, p => p.Y <= bottom, (a, b) => IntersectHorizontal(a, b, bottom));
+        if (poly.Count < 3) return null;
+        var segs = new PortablePathSegment[poly.Count - 1];
+        for (int i = 1; i < poly.Count; i++)
+        {
+            segs[i - 1] = PortablePathSegment.Line(poly[i], isSmoothJoin: false, isStroked: true);
+        }
+        return new PortablePathFigure
+        {
+            StartPoint = poly[0],
+            IsClosed = true,
+            IsFilled = true,
+            Segments = segs,
+        };
+    }
+
+    private static List<PortablePoint> ClipHalfPlane(
+        List<PortablePoint> input,
+        Func<PortablePoint, bool> inside,
+        Func<PortablePoint, PortablePoint, PortablePoint> intersect)
+    {
+        var output = new List<PortablePoint>(input.Count);
+        if (input.Count == 0) return output;
+        PortablePoint prev = input[^1];
+        bool prevIn = inside(prev);
+        for (int i = 0; i < input.Count; i++)
+        {
+            PortablePoint cur = input[i];
+            bool curIn = inside(cur);
+            if (curIn)
+            {
+                if (!prevIn) output.Add(intersect(prev, cur));
+                output.Add(cur);
+            }
+            else if (prevIn)
+            {
+                output.Add(intersect(prev, cur));
+            }
+            prev = cur;
+            prevIn = curIn;
+        }
+        return output;
+    }
+
+    private static PortablePoint IntersectVertical(PortablePoint a, PortablePoint b, double x)
+    {
+        double dx = b.X - a.X;
+        double t = Math.Abs(dx) < 1e-12 ? 0.0 : (x - a.X) / dx;
+        return new PortablePoint(x, a.Y + t * (b.Y - a.Y));
+    }
+
+    private static PortablePoint IntersectHorizontal(PortablePoint a, PortablePoint b, double y)
+    {
+        double dy = b.Y - a.Y;
+        double t = Math.Abs(dy) < 1e-12 ? 0.0 : (y - a.Y) / dy;
+        return new PortablePoint(a.X + t * (b.X - a.X), y);
+    }
+
+    private static PortableRect ComputePolygonsBounds(List<PortablePathFigure> figures)
+    {
+        double minX = double.PositiveInfinity, minY = double.PositiveInfinity;
+        double maxX = double.NegativeInfinity, maxY = double.NegativeInfinity;
+        for (int fi = 0; fi < figures.Count; fi++)
+        {
+            PortablePathFigure fig = figures[fi];
+            minX = Math.Min(minX, fig.StartPoint.X); minY = Math.Min(minY, fig.StartPoint.Y);
+            maxX = Math.Max(maxX, fig.StartPoint.X); maxY = Math.Max(maxY, fig.StartPoint.Y);
+            for (int si = 0; si < fig.Segments.Length; si++)
+            {
+                PortablePoint p = fig.Segments[si].Point1;
+                minX = Math.Min(minX, p.X); minY = Math.Min(minY, p.Y);
+                maxX = Math.Max(maxX, p.X); maxY = Math.Max(maxY, p.Y);
+            }
+        }
+        return maxX > minX && maxY > minY
+            ? new PortableRect(minX, minY, maxX - minX, maxY - minY)
+            : PortableRect.Empty;
     }
 
     private static FerroGeometry? BuildOperandGeometry(
@@ -811,7 +1203,16 @@ public sealed class FerroPopupService : IPortablePopupServiceRegistrar
         FerroWpfWindowHost host;
         if (_provider.IsAvailable)
         {
-            host = (FerroWpfWindowHost)_provider.CreateWindowHost(opts);
+            host = _provider.CreateWindowHost(
+                opts,
+                FerroHostWindowFlags.Popup | FerroHostWindowFlags.NonActivating);
+            try
+            {
+                _ = _provider.CreateCompositionTarget(host);
+            }
+            catch (FerroHostException)
+            {
+            }
         }
         else
         {
@@ -819,33 +1220,56 @@ public sealed class FerroPopupService : IPortablePopupServiceRegistrar
             host = FerroWpfWindowHost.CreateSynthetic(id, _provider.TryGetSharedDispatcherPump(), opts);
         }
 
-        var record = new PopupRecord(host, request);
-        lock (_gate)
+        double scale = host.ScaleFactor > 0.0 ? host.ScaleFactor : 1.0;
+        if (request.PopupScreenDeviceX != 0 || request.PopupScreenDeviceY != 0)
         {
-            _popups[record] = record;
+            host.SetPosition(
+                (int)Math.Round(request.PopupScreenDeviceX / scale),
+                (int)Math.Round(request.PopupScreenDeviceY / scale));
         }
 
-        presentationSource = record;
+        IFerroPresentationSourceAdapter? realSource = FerroPresentationSourceFactory.TryCreate(scale);
+        if (realSource is not null)
+        {
+            host.AttachPresentationSource(realSource, ownsSource: true);
+            realSource.SetClientOrigin(request.PopupScreenDeviceX, request.PopupScreenDeviceY);
+        }
+
+        var record = new PopupRecord(host, request, realSource);
+        object key = realSource?.RawSource ?? record;
+        lock (_gate)
+        {
+            _popups[key] = record;
+        }
+
+        presentationSource = key;
         return true;
     }
 
     public bool TrySetPopupPosition(object presentationSource, int x, int y)
     {
         if (!TryGetRecord(presentationSource, out PopupRecord? record)) return false;
-        record.Host.SetPosition(x, y);
+        double scale = record.Host.ScaleFactor > 0.0 ? record.Host.ScaleFactor : 1.0;
+        record.Host.SetPosition((int)Math.Round(x / scale), (int)Math.Round(y / scale));
+        record.Source?.SetClientOrigin(x, y);
         return true;
     }
 
     public bool TrySetPopupSize(object presentationSource, int width, int height)
     {
         if (!TryGetRecord(presentationSource, out PopupRecord? record)) return false;
-        record.Host.SetClientSize(Math.Max(1, width), Math.Max(1, height));
+        double scale = record.Host.ScaleFactor > 0.0 ? record.Host.ScaleFactor : 1.0;
+        record.Host.SetClientSize(Math.Max(1.0, width / scale), Math.Max(1.0, height / scale));
         return true;
     }
 
     public bool TryShowPopup(object presentationSource)
     {
         if (!TryGetRecord(presentationSource, out PopupRecord? record)) return false;
+        if (record.Source?.RootVisual is { } rv)
+        {
+            record.Host.RootVisual = rv;
+        }
         record.Host.Show();
         return true;
     }
@@ -861,6 +1285,9 @@ public sealed class FerroPopupService : IPortablePopupServiceRegistrar
     {
         if (!TryGetRecord(presentationSource, out PopupRecord? record)) return false;
         record.IsHitTestable = hitTestable;
+        record.Host.SetChromeFlags(
+            FerroHostWindowFlags.InputTransparent,
+            hitTestable ? FerroHostWindowFlags.None : FerroHostWindowFlags.InputTransparent);
         return true;
     }
 
@@ -875,6 +1302,63 @@ public sealed class FerroPopupService : IPortablePopupServiceRegistrar
             return false;
         }
 
+        FerroEventLoop? loop = _provider.TryGetOrCreateEventLoop();
+        if (loop is not null && !loop.IsDisposed)
+        {
+            try
+            {
+                FerroHostScreenInfo[] screens = loop.EnumerateScreens();
+                if (screens.Length > 0)
+                {
+                    double cx = targetBounds.X + targetBounds.Width * 0.5;
+                    double cy = targetBounds.Y + targetBounds.Height * 0.5;
+                    int chosen = -1;
+                    int primaryIdx = 0;
+                    for (int i = 0; i < screens.Length; i++)
+                    {
+                        ref readonly FerroHostScreenInfo s = ref screens[i];
+                        if (s.IsPrimary != 0u) primaryIdx = i;
+                        double scale = float.IsFinite(s.Scaling) && s.Scaling > 0f && s.Scaling <= 8f ? s.Scaling : 1.0;
+                        double sx = s.BoundsX / scale;
+                        double sy = s.BoundsY / scale;
+                        double sw = s.BoundsW / scale;
+                        double sh = s.BoundsH / scale;
+                        if (cx >= sx && cx < sx + sw && cy >= sy && cy < sy + sh)
+                        {
+                            chosen = i;
+                            break;
+                        }
+                    }
+
+                    ref readonly FerroHostScreenInfo picked = ref screens[chosen >= 0 ? chosen : primaryIdx];
+                    double pScale = float.IsFinite(picked.Scaling) && picked.Scaling > 0f && picked.Scaling <= 8f ? picked.Scaling : 1.0;
+                    var screenRect = new PortableRect(
+                        picked.BoundsX / pScale,
+                        picked.BoundsY / pScale,
+                        picked.BoundsW / pScale,
+                        picked.BoundsH / pScale);
+                    var workRect = picked.WorkW > 0 && picked.WorkH > 0
+                        ? new PortableRect(
+                            picked.WorkX / pScale,
+                            picked.WorkY / pScale,
+                            picked.WorkW / pScale,
+                            picked.WorkH / pScale)
+                        : screenRect;
+                    if (screenRect.Width > 0 && screenRect.Height > 0)
+                    {
+                        bounds = new PortablePopupPlacementBounds(
+                            PortablePopupPlacementBoundsKind.NativeScreen,
+                            screenRect,
+                            workRect);
+                        return true;
+                    }
+                }
+            }
+            catch (FerroHostException)
+            {
+            }
+        }
+
         if (_displayMetrics.TryGetDisplayMetrics(out PortableDisplayMetrics display))
         {
             bounds = new PortablePopupPlacementBounds(
@@ -885,6 +1369,52 @@ public sealed class FerroPopupService : IPortablePopupServiceRegistrar
         }
 
         return false;
+    }
+
+    internal bool HasAnyDirtyVisiblePopup()
+    {
+        lock (_gate)
+        {
+            foreach (PopupRecord record in _popups.Values)
+            {
+                if (!record.Host.IsDisposed && record.Host.IsVisible && record.Host.RenderDirty)
+                {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    internal void RenderDirtyPopups(double timestampSec)
+    {
+        PopupRecord[] snapshot;
+        lock (_gate)
+        {
+            if (_popups.Count == 0) return;
+            snapshot = _popups.Values.ToArray();
+        }
+
+        for (int i = 0; i < snapshot.Length; i++)
+        {
+            PopupRecord record = snapshot[i];
+            FerroWpfWindowHost host = record.Host;
+            if (host.IsDisposed || !host.IsVisible)
+            {
+                continue;
+            }
+
+            if (host.ConsumeRenderDirty() && host.FerroCompositionTarget is { HasNativeTarget: true } target)
+            {
+                object? root = record.Source?.RootVisual ?? host.RootVisual;
+                if (root is not null)
+                {
+                    target.SyncVisualTree(root);
+                }
+                target.SubmitAndRender(timestampSec);
+                host.MarkFramePresented();
+            }
+        }
     }
 
     public bool TryDestroyPopup(object presentationSource)
@@ -927,34 +1457,47 @@ public sealed class FerroPopupService : IPortablePopupServiceRegistrar
 
     private sealed class PopupRecord
     {
-        public PopupRecord(FerroWpfWindowHost host, PortablePopupCreateRequest request)
+        public PopupRecord(FerroWpfWindowHost host, PortablePopupCreateRequest request, IFerroPresentationSourceAdapter? source)
         {
             Host = host;
             Request = request;
+            Source = source;
             IsHitTestable = true;
         }
 
         public FerroWpfWindowHost Host { get; }
         public PortablePopupCreateRequest Request { get; }
+        public IFerroPresentationSourceAdapter? Source { get; }
         public bool IsHitTestable { get; set; }
     }
 }
 
 /// <summary>
 /// Bridges WPF <c>Window</c> activation callbacks registered on
-/// <see cref="IPortableWindowActivationServiceRegistrar"/> to <see cref="FerroWpfWindowHost"/>.
+/// <see cref="IPortableWindowActivationServiceRegistrar"/> to <see cref="FerroWpfWindowHost"/>,
+/// portable presentation source, <see cref="FerroWpfCompositionTarget"/>,
+/// WPF <c>MediaContext</c> rendering, and WPF <c>Dispatcher</c> timer/operation scheduling.
 /// </summary>
 public sealed class FerroWindowActivationBridge : IDisposable
 {
+    private const int WmShowWindow = 0x0018;
+    private static readonly TimeSpan BackgroundFlushTimeout = TimeSpan.FromMilliseconds(4);
+    private static readonly TimeSpan IdleFlushTimeout = TimeSpan.FromMilliseconds(16);
+    private static readonly bool s_tracePerf = Environment.GetEnvironmentVariable("FERRO_WPF_TRACE_PERF") == "1";
+
     private readonly FerroWpfBackendProvider _provider;
+    private readonly FerroPopupService _popupService;
     private readonly object _gate = new();
     private readonly Dictionary<object, FerroWpfWindowHost> _hostsByWindow = new(ReferenceEqualityComparer.Instance);
+    private readonly List<FerroWpfWindowHost> _orderedHosts = new();
     private ulong _nextSyntheticWindowId = 0x2000_0000UL;
+    private int _idleWorkPending;
     private bool _disposed;
 
-    internal FerroWindowActivationBridge(FerroWpfBackendProvider provider)
+    internal FerroWindowActivationBridge(FerroWpfBackendProvider provider, FerroPopupService popupService)
     {
         _provider = provider;
+        _popupService = popupService;
     }
 
     public bool TryBindPresentationFramework()
@@ -975,12 +1518,44 @@ public sealed class FerroWindowActivationBridge : IDisposable
         return true;
     }
 
+    /// <summary>
+    /// Captures a PNG screenshot of the active primary FerroUI WPF window's live compositor surface.
+    /// </summary>
+    public byte[] TryEncodePrimaryWindowPng()
+    {
+        FerroWpfWindowHost? host = null;
+        lock (_gate)
+        {
+            for (int i = 0; i < _orderedHosts.Count; i++)
+            {
+                FerroWpfWindowHost candidate = _orderedHosts[i];
+                if (!candidate.IsDisposed && candidate.FerroCompositionTarget is { HasNativeTarget: true })
+                {
+                    host = candidate;
+                    break;
+                }
+            }
+        }
+
+        if (host?.FerroCompositionTarget is not { HasNativeTarget: true } target)
+        {
+            return Array.Empty<byte>();
+        }
+
+        if (host.RootVisual is { } rv)
+        {
+            target.SyncVisualTree(rv);
+        }
+        target.SubmitAndRender(0.0);
+        return target.EncodePng();
+    }
+
     public PortableWindowActivationCallbacks CreateCallbacks()
     {
         return new PortableWindowActivationCallbacks(
             activate: window => ActivateWindow(window, hidden: false),
-            show: activation => ((FerroWpfWindowHost)activation).Show(),
-            hide: activation => ((FerroWpfWindowHost)activation).Hide(),
+            show: activation => ShowWindow((FerroWpfWindowHost)activation),
+            hide: activation => HideWindow((FerroWpfWindowHost)activation),
             setWindowState: (activation, stateObj) =>
             {
                 int stateInt = stateObj is IConvertible c ? c.ToInt32(null) : 0;
@@ -998,21 +1573,34 @@ public sealed class FerroWindowActivationBridge : IDisposable
             setTopmost: (activation, topmost) => ((FerroWpfWindowHost)activation).SetTopmost(topmost),
             setWindowBorder: (activation, resizeMode, windowStyle) =>
             {
+                var host = (FerroWpfWindowHost)activation;
                 int styleInt = windowStyle is IConvertible sc ? sc.ToInt32(null) : 1;
+                int resizeInt = resizeMode is IConvertible rc ? rc.ToInt32(null) : 2;
                 LibreWpfWindowBorderStyle border = styleInt == 0
                     ? LibreWpfWindowBorderStyle.None
                     : LibreWpfWindowBorderStyle.Full;
-                ((FerroWpfWindowHost)activation).SetBorderStyle(border);
+                host.SetBorderStyle(border);
+
+                const FerroHostWindowFlags resizeMask =
+                    FerroHostWindowFlags.Resizable | FerroHostWindowFlags.Minimizable | FerroHostWindowFlags.Maximizable;
+                FerroHostWindowFlags resizeValues = resizeInt switch
+                {
+                    0 => FerroHostWindowFlags.None,
+                    1 => FerroHostWindowFlags.Minimizable,
+                    _ => resizeMask,
+                };
+                host.SetChromeFlags(resizeMask, resizeValues);
             },
             close: activation => ((FerroWpfWindowHost)activation).Close(),
             run: activation => RunHostLoop((FerroWpfWindowHost)activation, continueRunning: null),
             dispose: activation => DisposeActivation((FerroWpfWindowHost)activation),
-            getHandle: activation => ((FerroWpfWindowHost)activation).NativeHandle,
+            dragMove: activation => ((FerroWpfWindowHost)activation).TryBeginMoveDrag(),
+            getHandle: activation => ((FerroWpfWindowHost)activation).PresentationSourceHandle,
             requestActivation: activation =>
             {
                 var host = (FerroWpfWindowHost)activation;
                 if (host.IsDisposed) return false;
-                host.Show();
+                host.Activate();
                 return true;
             },
             setIcon: (activation, iconObj) =>
@@ -1026,10 +1614,6 @@ public sealed class FerroWindowActivationBridge : IDisposable
                     byte[] rgba = new byte[stride * pixels.Height];
                     FerroWpfResourceCache.ConvertToRgba8(pixels, rgba, stride);
                     host.SetIconRgba((uint)pixels.Width, (uint)pixels.Height, rgba);
-                }
-                else if (iconObj is null)
-                {
-                    host.SetIconRgba(0, 0, ReadOnlySpan<byte>.Empty);
                 }
             })
         {
@@ -1074,6 +1658,8 @@ public sealed class FerroWindowActivationBridge : IDisposable
         {
             SourceWindow = window,
             Visible = !hidden,
+            Width = 1024.0,
+            Height = 720.0,
         };
 
         if (window is IPortableWindowStateSource stateSource &&
@@ -1100,40 +1686,252 @@ public sealed class FerroWindowActivationBridge : IDisposable
             }
         }
 
-        FerroWpfWindowHost host = _provider.IsAvailable
-            ? (FerroWpfWindowHost)_provider.CreateWindowHost(options)
-            : FerroWpfWindowHost.CreateSynthetic(
+        FerroWpfWindowHost host;
+        if (_provider.IsAvailable)
+        {
+            host = (FerroWpfWindowHost)_provider.CreateWindowHost(options);
+            try
+            {
+                _ = _provider.CreateCompositionTarget(host);
+            }
+            catch (FerroHostException)
+            {
+            }
+        }
+        else
+        {
+            host = FerroWpfWindowHost.CreateSynthetic(
                 Interlocked.Increment(ref _nextSyntheticWindowId),
                 _provider.TryGetSharedDispatcherPump(),
                 options);
+        }
+
+        double scale = host.ScaleFactor > 0.0 ? host.ScaleFactor : 1.0;
+        IFerroPresentationSourceAdapter? presentationSource = FerroPresentationSourceFactory.TryCreate(scale);
+        if (presentationSource is not null)
+        {
+            // Defer attaching presentationSource.RootVisual until ShowWindow, after
+            // Window.TryCreatePortableWindow stores the returned activation object.
+            host.AttachPresentationSource(presentationSource, ownsSource: true);
+        }
+        else if (!hidden)
+        {
+            host.RootVisual = window;
+        }
+
+        if (PortableWpfServiceRegistry.TryGetWindowActivationService(
+                PortableWpfServiceKey.PresentationFramework,
+                out IPortableWindowActivationServiceRegistrar activationService))
+        {
+            IDisposable? mediaReg = null;
+            IDisposable? idleReg = null;
+            _ = activationService.TryRegisterMediaContextRenderService(
+                window,
+                (_, _) => host.MarkRenderDirty(),
+                out mediaReg);
+            _ = activationService.TryRegisterDispatcherIdleWorkNotification(
+                window,
+                () =>
+                {
+                    Interlocked.Exchange(ref _idleWorkPending, 1);
+                    host.MarkRenderDirty();
+                },
+                out idleReg);
+            host.SetLifecycleRegistrations(mediaReg, idleReg);
+        }
 
         lock (_gate)
         {
             _hostsByWindow[window] = host;
+            _orderedHosts.Add(host);
         }
 
         return host;
     }
 
-    private static void RunHostLoop(FerroWpfWindowHost host, Func<bool>? continueRunning)
+    private void ShowWindow(FerroWpfWindowHost host)
     {
-        var stopwatch = System.Diagnostics.Stopwatch.StartNew();
-        while (!host.IsDisposed && (continueRunning is null || continueRunning()))
+        if (host.IsDisposed) return;
+
+        if (host.PresentationSource is { } src)
         {
-            _ = host.DoEvents(timeoutMs: 16);
-            if (host.IsDisposed || (continueRunning is not null && !continueRunning()))
+            if (src.RootVisual is null && host.SourceWindow is not null)
+            {
+                src.RootVisual = host.SourceWindow;
+            }
+            if (host.RootVisual is null && host.SourceWindow is not null)
+            {
+                host.RootVisual = host.SourceWindow;
+            }
+            src.SetClientSize(host.Width, host.Height);
+        }
+
+        host.Show();
+
+        if (host.PresentationSource is { } shownSrc)
+        {
+            shownSrc.DispatchHwndSourceHook(WmShowWindow, new IntPtr(1), IntPtr.Zero, out _, out _);
+        }
+
+        if (host.SourceWindow is not null &&
+            PortableWpfServiceRegistry.TryGetWindowActivationService(
+                PortableWpfServiceKey.PresentationFramework,
+                out IPortableWindowActivationServiceRegistrar activationService))
+        {
+            TryFlushDispatcherSafe(activationService, host.SourceWindow, "Loaded", TimeSpan.FromMilliseconds(250));
+            TryFlushDispatcherSafe(activationService, host.SourceWindow, "Render", TimeSpan.FromMilliseconds(250));
+        }
+
+        host.MarkRenderDirty();
+    }
+
+    private static void HideWindow(FerroWpfWindowHost host)
+    {
+        if (host.IsDisposed) return;
+        host.Hide();
+        host.PresentationSource?.DispatchHwndSourceHook(WmShowWindow, IntPtr.Zero, IntPtr.Zero, out _, out _);
+    }
+
+    private void RunHostLoop(FerroWpfWindowHost primaryHost, Func<bool>? continueRunning)
+    {
+        var stopwatch = Stopwatch.StartNew();
+        int lastIdleFlushTick = Environment.TickCount - 100;
+        while (!primaryHost.IsDisposed && (continueRunning is null || continueRunning()))
+        {
+            bool hasActivationService = PortableWpfServiceRegistry.TryGetWindowActivationService(
+                PortableWpfServiceKey.PresentationFramework,
+                out IPortableWindowActivationServiceRegistrar activationService);
+
+            if (hasActivationService &&
+                primaryHost.SourceWindow is not null &&
+                activationService.TryIsWindowDisposed(primaryHost.SourceWindow, out bool primaryDisposed) &&
+                primaryDisposed)
+            {
+                primaryHost.Close();
+                break;
+            }
+
+            bool anyDirty = HasAnyDirtyHost() || _popupService.HasAnyDirtyVisiblePopup() || Volatile.Read(ref _idleWorkPending) != 0;
+            uint timeoutMs = anyDirty ? 0u : 8u;
+            _ = primaryHost.DoEvents(timeoutMs);
+
+            if (primaryHost.IsDisposed || (continueRunning is not null && !continueRunning()))
             {
                 break;
             }
 
-            if (host.FerroCompositionTarget is { HasNativeTarget: true } target)
+            if (hasActivationService)
             {
-                if (host.RootVisual is not null)
+                FerroWpfWindowHost[] activeHosts = SnapshotHosts();
+                int tickCount = Environment.TickCount;
+                for (int i = 0; i < activeHosts.Length; i++)
                 {
-                    target.SyncVisualTree(host.RootVisual);
+                    FerroWpfWindowHost h = activeHosts[i];
+                    if (h.IsDisposed || h.SourceWindow is null) continue;
+                    activationService.TryPromoteDispatcherTimers(h.SourceWindow, tickCount);
                 }
-                target.SubmitAndRender(stopwatch.Elapsed.TotalSeconds);
+
+                if (primaryHost.SourceWindow is not null)
+                {
+                    TryFlushDispatcherSafe(activationService, primaryHost.SourceWindow, "Input", null);
+                    TryFlushDispatcherSafe(activationService, primaryHost.SourceWindow, "Render", null);
+                    TryFlushDispatcherSafe(activationService, primaryHost.SourceWindow, "Background", BackgroundFlushTimeout);
+                    int nowIdleTick = Environment.TickCount;
+                    if (Interlocked.Exchange(ref _idleWorkPending, 0) != 0 ||
+                        !anyDirty ||
+                        unchecked(nowIdleTick - lastIdleFlushTick) >= 16)
+                    {
+                        lastIdleFlushTick = nowIdleTick;
+                        TryFlushDispatcherSafe(activationService, primaryHost.SourceWindow, "ApplicationIdle", IdleFlushTimeout);
+                    }
+
+                    if (activationService.TryIsWindowDisposed(primaryHost.SourceWindow, out bool postFlushDisposed) &&
+                        postFlushDisposed)
+                    {
+                        primaryHost.Close();
+                        break;
+                    }
+                }
             }
+
+            if (primaryHost.IsDisposed || (continueRunning is not null && !continueRunning()))
+            {
+                break;
+            }
+
+            double nowSec = stopwatch.Elapsed.TotalSeconds;
+            bool tracePerf = s_tracePerf;
+            FerroWpfWindowHost[] hostsToRender = SnapshotHosts();
+            for (int i = 0; i < hostsToRender.Length; i++)
+            {
+                FerroWpfWindowHost h = hostsToRender[i];
+                if (h.IsDisposed || !h.IsVisible)
+                {
+                    continue;
+                }
+
+                if (h.ConsumeRenderDirty() && h.FerroCompositionTarget is { HasNativeTarget: true } target)
+                {
+                    long t0 = tracePerf ? Stopwatch.GetTimestamp() : 0;
+                    if (h.RootVisual is { } rv)
+                    {
+                        target.SyncVisualTree(rv);
+                    }
+                    uint pendingCmds = target.PendingCommandCount;
+                    long t1 = tracePerf ? Stopwatch.GetTimestamp() : 0;
+                    LibreWpfFrameStats stats = target.SubmitAndRender(nowSec);
+                    long t2 = tracePerf ? Stopwatch.GetTimestamp() : 0;
+                    if (tracePerf)
+                    {
+                        double syncMs = (t1 - t0) * 1000.0 / Stopwatch.Frequency;
+                        double renMs = (t2 - t1) * 1000.0 / Stopwatch.Frequency;
+                        Console.WriteLine($"[FERRO_PERF] visuals={target.VisualTreeWalker.RetainedVisualCount} cmds={pendingCmds} sync={syncMs:F2}ms ren={renMs:F2}ms rustUs={stats.FrameTimeUs} rendered={stats.VisualsRendered} culled={stats.VisualsCulled} dirty={stats.DirtyRectCount} full={stats.FullRedraw}");
+                    }
+                    h.MarkFramePresented();
+                }
+            }
+
+            _popupService.RenderDirtyPopups(nowSec);
+        }
+    }
+
+    private bool HasAnyDirtyHost()
+    {
+        lock (_gate)
+        {
+            for (int i = 0; i < _orderedHosts.Count; i++)
+            {
+                FerroWpfWindowHost h = _orderedHosts[i];
+                if (!h.IsDisposed && h.IsVisible && h.RenderDirty)
+                {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    private FerroWpfWindowHost[] SnapshotHosts()
+    {
+        lock (_gate)
+        {
+            return _orderedHosts.Count == 0 ? Array.Empty<FerroWpfWindowHost>() : _orderedHosts.ToArray();
+        }
+    }
+
+    private static void TryFlushDispatcherSafe(
+        IPortableWindowActivationServiceRegistrar activationService,
+        object window,
+        string priorityName,
+        TimeSpan? timeout)
+    {
+        try
+        {
+            activationService.TryFlushDispatcherOperations(window, priorityName, timeout);
+        }
+        catch (InvalidOperationException ex) when (
+            ex.Message.Contains("dispatcher processing is suspended", StringComparison.OrdinalIgnoreCase))
+        {
         }
     }
 
@@ -1147,6 +1945,7 @@ public sealed class FerroWindowActivationBridge : IDisposable
             {
                 _hostsByWindow.Remove(host.SourceWindow);
             }
+            _orderedHosts.Remove(host);
         }
 
         host.Dispose();
@@ -1163,7 +1962,8 @@ public sealed class FerroWindowActivationBridge : IDisposable
         FerroWpfWindowHost[] hosts;
         lock (_gate)
         {
-            hosts = _hostsByWindow.Values.ToArray();
+            hosts = _orderedHosts.ToArray();
+            _orderedHosts.Clear();
             _hostsByWindow.Clear();
         }
 

@@ -16,5 +16,6 @@
   <ItemGroup>
     <ProjectReference Include="..\LibreWPF.Hosting\LibreWPF.Hosting.csproj" />
     <ProjectReference Include="..\ProGPU.Wpf.Interop\ProGPU.Wpf.Interop.csproj" />
+    <ProjectReference Include="..\LibreWPF.FerroUI.PresentationCoreRef\PresentationCore.csproj" PrivateAssets="all" Private="false" />
   </ItemGroup>
 </Project>

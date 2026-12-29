@@ -75,6 +75,12 @@ public sealed class FerroWpfBackendProvider : ILibreWpfBackendProvider, IDisposa
     public ILibreWpfWindowHost CreateWindowHost(
         LibreWpfWindowCreateOptions options,
         LibreWpfHostOptions? hostOptions = null)
+        => CreateWindowHost(options, FerroHostWindowFlags.None, hostOptions);
+
+    internal FerroWpfWindowHost CreateWindowHost(
+        LibreWpfWindowCreateOptions options,
+        FerroHostWindowFlags extraFlags,
+        LibreWpfHostOptions? hostOptions = null)
     {
         ArgumentNullException.ThrowIfNull(options);
         ObjectDisposedException.ThrowIf(_disposed, this);
@@ -87,7 +93,7 @@ public sealed class FerroWpfBackendProvider : ILibreWpfBackendProvider, IDisposa
         FerroEventLoop loop = GetOrCreateEventLoop();
         FerroWpfDispatcherPump pump = GetOrCreateSharedDispatcherPump();
 
-        FerroHostWindowFlags flags = FerroHostWindowFlags.None;
+        FerroHostWindowFlags flags = extraFlags;
         if (options.Resizable) flags |= FerroHostWindowFlags.Resizable;
         if (options.Minimizable) flags |= FerroHostWindowFlags.Minimizable;
         if (options.Maximizable) flags |= FerroHostWindowFlags.Maximizable;
@@ -95,6 +101,7 @@ public sealed class FerroWpfBackendProvider : ILibreWpfBackendProvider, IDisposa
         if (options.Topmost) flags |= FerroHostWindowFlags.Topmost;
         if (options.ShowInTaskbar) flags |= FerroHostWindowFlags.ShowInTaskbar;
         if (options.ExtendClientArea) flags |= FerroHostWindowFlags.ExtendClientArea;
+        if (options.TransparentFramebuffer) flags |= FerroHostWindowFlags.Transparent;
         if (options.Left.HasValue || options.Top.HasValue) flags |= FerroHostWindowFlags.HasPosition;
 
         FerroHostWindowDecorations decorations = options.BorderStyle switch
@@ -226,6 +233,16 @@ public sealed class FerroWpfBackendProvider : ILibreWpfBackendProvider, IDisposa
                 return _portableServices;
             }
         }
+    }
+
+    /// <summary>
+    /// Encodes the active primary window's live FerroUI compositor target as a PNG byte array
+    /// for screenshot verification and automated visual acceptance tests.
+    /// </summary>
+    public byte[] TryEncodePrimaryWindowPng()
+    {
+        FerroWpfPortableServices? services = ActivePortableServices;
+        return services?.WindowActivation.TryEncodePrimaryWindowPng() ?? Array.Empty<byte>();
     }
 
     internal FerroEventLoop? TryGetOrCreateEventLoop()

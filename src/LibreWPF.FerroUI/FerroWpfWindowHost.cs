@@ -7,12 +7,11 @@ namespace LibreWPF.FerroUI;
 
 /// <summary>
 /// Standalone FerroUI window host bridging <see cref="FerroWindow"/> and <c>'FHE1'</c> events
-/// directly into LibreWPF's windowing, input, resize, DPI, IME, and lifecycle callbacks with
-/// zero Silk.NET and zero ProGPU dependencies.
+/// directly into LibreWPF's windowing, portable presentation source, input,
+/// resize, DPI, IME, cursor, and lifecycle callbacks with zero Silk.NET and zero ProGPU dependencies.
 /// </summary>
 public sealed class FerroWpfWindowHost : ILibreWpfWindowHost
 {
-    // Matches LibreWPF's WpfInputEventKind / PortableWindowInputEvent.Kind values.
     private const int PortableInputKeyDown = 0;
     private const int PortableInputKeyUp = 1;
     private const int PortableInputTextInput = 2;
@@ -22,13 +21,44 @@ public sealed class FerroWpfWindowHost : ILibreWpfWindowHost
     private const int PortableInputMouseWheel = 6;
     private const int PortableInputMouseLeave = 7;
 
+    // Exact 1-to-1 mapping from FerroUI Key enum (0..172) to WPF System.Windows.Input.Key names.
+    private static readonly string[] s_wpfKeyNames =
+    [
+        "None", "Cancel", "Back", "Tab", "LineFeed", "Clear", "Return", "Pause", "CapsLock",
+        "HangulMode", "JunjaMode", "FinalMode", "KanjiMode", "Escape", "ImeConvert", "ImeNonConvert",
+        "ImeAccept", "ImeModeChange", "Space", "PageUp", "PageDown", "End", "Home", "Left", "Up",
+        "Right", "Down", "Select", "Print", "Execute", "Snapshot", "Insert", "Delete", "Help",
+        "D0", "D1", "D2", "D3", "D4", "D5", "D6", "D7", "D8", "D9",
+        "A", "B", "C", "D", "E", "F", "G", "H", "I", "J", "K", "L", "M",
+        "N", "O", "P", "Q", "R", "S", "T", "U", "V", "W", "X", "Y", "Z",
+        "LWin", "RWin", "Apps", "Sleep",
+        "NumPad0", "NumPad1", "NumPad2", "NumPad3", "NumPad4", "NumPad5", "NumPad6", "NumPad7", "NumPad8", "NumPad9",
+        "Multiply", "Add", "Separator", "Subtract", "Decimal", "Divide",
+        "F1", "F2", "F3", "F4", "F5", "F6", "F7", "F8", "F9", "F10", "F11", "F12",
+        "F13", "F14", "F15", "F16", "F17", "F18", "F19", "F20", "F21", "F22", "F23", "F24",
+        "NumLock", "Scroll", "LeftShift", "RightShift", "LeftCtrl", "RightCtrl", "LeftAlt", "RightAlt",
+        "BrowserBack", "BrowserForward", "BrowserRefresh", "BrowserStop", "BrowserSearch", "BrowserFavorites", "BrowserHome",
+        "VolumeMute", "VolumeDown", "VolumeUp", "MediaNextTrack", "MediaPreviousTrack", "MediaStop", "MediaPlayPause",
+        "LaunchMail", "SelectMedia", "LaunchApplication1", "LaunchApplication2",
+        "OemSemicolon", "OemPlus", "OemComma", "OemMinus", "OemPeriod", "OemQuestion", "OemTilde",
+        "AbntC1", "AbntC2", "OemOpenBrackets", "OemPipe", "OemCloseBrackets", "OemQuotes", "Oem8", "OemBackslash",
+        "ImeProcessed", "System", "OemAttn", "OemFinish", "DbeHiragana", "DbeSbcsChar", "DbeDbcsChar",
+        "OemBackTab", "DbeNoRoman", "CrSel", "ExSel", "EraseEof", "Play", "DbeNoCodeInput", "NoName",
+        "DbeEnterDialogConversionMode", "OemClear", "DeadCharProcessed",
+    ];
+
     private readonly FerroWindow? _window;
     private readonly FerroWpfDispatcherPump? _pump;
     private readonly ulong _windowId;
     private readonly object? _sourceWindow;
     private readonly bool _ownsWindow;
+    private readonly LibreWpfHitTestResult[] _hitTestScratch = new LibreWpfHitTestResult[16];
 
     private FerroWpfCompositionTarget? _compositionTarget;
+    private IFerroPresentationSourceAdapter? _presentationSource;
+    private bool _ownsPresentationSource;
+    private IDisposable? _mediaContextRegistration;
+    private IDisposable? _dispatcherIdleWorkRegistration;
     private object? _rootVisual;
     private string _title;
     private double _width;
@@ -41,7 +71,16 @@ public sealed class FerroWpfWindowHost : ILibreWpfWindowHost
     private bool _isFocused;
     private bool _isClosing;
     private bool _disposed;
+    private volatile bool _renderDirty = true;
+    private bool _hasPresentedFrame;
     private LibreWpfWindowState _windowState;
+
+    // Multi-click tracking (500ms, 4 DIP radius)
+    private ulong _lastClickMs;
+    private int _lastClickButton = -1;
+    private float _lastClickX;
+    private float _lastClickY;
+    private int _clickCount;
 
     public FerroWpfWindowHost(
         FerroWindow window,
@@ -72,7 +111,6 @@ public sealed class FerroWpfWindowHost : ILibreWpfWindowHost
         }
         catch (FerroHostException)
         {
-            // Headless or early window before metrics query is ready.
         }
 
         _pump?.RegisterWindow(_windowId, this);
@@ -99,11 +137,6 @@ public sealed class FerroWpfWindowHost : ILibreWpfWindowHost
         _pump?.RegisterWindow(_windowId, this);
     }
 
-    /// <summary>
-    /// Creates a synthetic (non-native) window host attached to <paramref name="pump"/> for
-    /// deterministic <c>'FHE1'</c> event dispatch and lifecycle unit testing without requiring
-    /// the native library.
-    /// </summary>
     public static FerroWpfWindowHost CreateSynthetic(
         ulong windowId,
         FerroWpfDispatcherPump? pump = null,
@@ -120,6 +153,8 @@ public sealed class FerroWpfWindowHost : ILibreWpfWindowHost
     public FerroWindow? NativeWindow => _window;
 
     public object? SourceWindow => _sourceWindow;
+
+    internal IFerroPresentationSourceAdapter? PresentationSource => _presentationSource;
 
     public IntPtr NativeHandle
     {
@@ -144,6 +179,8 @@ public sealed class FerroWpfWindowHost : ILibreWpfWindowHost
         }
     }
 
+    public IntPtr PresentationSourceHandle => _presentationSource?.Handle is { } h && h != IntPtr.Zero ? h : NativeHandle;
+
     public ulong HostWindowId => _windowId;
 
     public string Title => _title;
@@ -166,6 +203,10 @@ public sealed class FerroWpfWindowHost : ILibreWpfWindowHost
 
     public bool IsDisposed => _disposed;
 
+    public bool RenderDirty => _renderDirty;
+
+    public bool HasPresentedFrame => _hasPresentedFrame;
+
     public LibreWpfWindowState WindowState => _windowState;
 
     public ILibreWpfCompositionTarget? CompositionTarget => _compositionTarget;
@@ -174,14 +215,14 @@ public sealed class FerroWpfWindowHost : ILibreWpfWindowHost
 
     public object? RootVisual
     {
-        get => _rootVisual;
+        get => _rootVisual ?? _presentationSource?.RootVisual;
         set
         {
             _rootVisual = value;
             if (_compositionTarget is not null && !_disposed)
             {
                 _compositionTarget.SyncVisualTree(value);
-                RequestRedraw();
+                MarkRenderDirty();
             }
         }
     }
@@ -201,10 +242,82 @@ public sealed class FerroWpfWindowHost : ILibreWpfWindowHost
     internal void AttachCompositionTarget(FerroWpfCompositionTarget target)
     {
         _compositionTarget = target;
-        if (_rootVisual is not null)
+        if (RootVisual is { } rv)
         {
-            target.SyncVisualTree(_rootVisual);
+            target.SyncVisualTree(rv);
+            MarkRenderDirty();
         }
+    }
+
+    internal void AttachPresentationSource(IFerroPresentationSourceAdapter source, bool ownsSource)
+    {
+        DetachPresentationSource();
+        _presentationSource = source;
+        _ownsPresentationSource = ownsSource;
+        source.RenderRequested += OnPresentationSourceRenderRequested;
+        source.CursorRequested += OnPresentationSourceCursorRequested;
+        source.SetDeviceScale(_scaleFactor, _scaleFactor);
+        source.SetClientSize(_width, _height);
+        source.SetClientOrigin(_posX * _scaleFactor, _posY * _scaleFactor);
+        source.HitTestOverride = HitTestPresentationSource;
+    }
+
+    internal void SetLifecycleRegistrations(IDisposable? mediaContextReg, IDisposable? idleWorkReg)
+    {
+        _mediaContextRegistration?.Dispose();
+        _mediaContextRegistration = mediaContextReg;
+        _dispatcherIdleWorkRegistration?.Dispose();
+        _dispatcherIdleWorkRegistration = idleWorkReg;
+    }
+
+    public void MarkRenderDirty()
+    {
+        _renderDirty = true;
+        _pump?.Wake();
+    }
+
+    internal bool ConsumeRenderDirty()
+    {
+        bool dirty = _renderDirty;
+        _renderDirty = false;
+        return dirty;
+    }
+
+    internal void MarkFramePresented()
+    {
+        _hasPresentedFrame = true;
+    }
+
+    private void OnPresentationSourceRenderRequested(object? sender, EventArgs e)
+    {
+        MarkRenderDirty();
+    }
+
+    private void OnPresentationSourceCursorRequested(object? sender, EventArgs e)
+    {
+        if (_disposed || _presentationSource is null) return;
+        string? name = _presentationSource.RequestedCursorName;
+        if (string.IsNullOrEmpty(name)) return;
+        SetCursor(MapWpfCursorName(name));
+    }
+
+    private object? HitTestPresentationSource(double x, double y)
+    {
+        if (_disposed || _compositionTarget is null || !_compositionTarget.HasNativeTarget)
+        {
+            return null;
+        }
+
+        int count = _compositionTarget.HitTestPoint((float)x, (float)y, _hitTestScratch);
+        int limit = Math.Min(count, _hitTestScratch.Length);
+        for (int i = 0; i < limit; i++)
+        {
+            if (_hitTestScratch[i].SourceVisual is { } visual)
+            {
+                return visual;
+            }
+        }
+        return null;
     }
 
     public void Show()
@@ -212,6 +325,7 @@ public sealed class FerroWpfWindowHost : ILibreWpfWindowHost
         ObjectDisposedException.ThrowIf(_disposed, this);
         _window?.Show();
         _isVisible = true;
+        MarkRenderDirty();
     }
 
     public void Hide()
@@ -233,6 +347,57 @@ public sealed class FerroWpfWindowHost : ILibreWpfWindowHost
         Dispose();
     }
 
+    public void Activate()
+    {
+        if (_disposed || _window is null || _window.IsDisposed) return;
+        try
+        {
+            _window.Activate();
+        }
+        catch (FerroHostException)
+        {
+            _window.Show();
+        }
+    }
+
+    public bool TryBeginMoveDrag()
+    {
+        if (_disposed || _window is null || _window.IsDisposed) return false;
+        try
+        {
+            _window.BeginMoveDrag();
+            return true;
+        }
+        catch (FerroHostException)
+        {
+            return false;
+        }
+    }
+
+    public void SetChromeFlags(FerroHostWindowFlags mask, FerroHostWindowFlags values)
+    {
+        if (_disposed || _window is null || _window.IsDisposed) return;
+        try
+        {
+            _window.SetChromeFlags(mask, values);
+        }
+        catch (FerroHostException)
+        {
+        }
+    }
+
+    public void SetOpacity(float opacity)
+    {
+        if (_disposed || _window is null || _window.IsDisposed) return;
+        try
+        {
+            _window.SetOpacity(Math.Clamp(opacity, 0f, 1f));
+        }
+        catch (FerroHostException)
+        {
+        }
+    }
+
     public void SetTitle(string title)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
@@ -248,6 +413,7 @@ public sealed class FerroWpfWindowHost : ILibreWpfWindowHost
         _width = w;
         _height = h;
         _window?.SetSize(w, h);
+        _presentationSource?.SetClientSize(w, h);
 
         if (_compositionTarget is not null)
         {
@@ -255,6 +421,7 @@ public sealed class FerroWpfWindowHost : ILibreWpfWindowHost
             uint ph = (uint)Math.Max(1, Math.Round(h * _scaleFactor));
             _compositionTarget.Resize(pw, ph, (float)_scaleFactor);
         }
+        MarkRenderDirty();
     }
 
     public void SetPosition(int x, int y)
@@ -263,6 +430,7 @@ public sealed class FerroWpfWindowHost : ILibreWpfWindowHost
         _posX = x;
         _posY = y;
         _window?.SetPosition(x, y);
+        _presentationSource?.SetClientOrigin(x * _scaleFactor, y * _scaleFactor);
     }
 
     public void SetWindowState(LibreWpfWindowState state)
@@ -270,6 +438,7 @@ public sealed class FerroWpfWindowHost : ILibreWpfWindowHost
         ObjectDisposedException.ThrowIf(_disposed, this);
         _windowState = state;
         _window?.SetState(MapWindowState(state));
+        MarkRenderDirty();
     }
 
     public void SetBorderStyle(LibreWpfWindowBorderStyle style)
@@ -335,6 +504,10 @@ public sealed class FerroWpfWindowHost : ILibreWpfWindowHost
     public void SetIconRgba(uint width, uint height, ReadOnlySpan<byte> rgba)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
+        if (width == 0u || height == 0u || rgba.IsEmpty)
+        {
+            return;
+        }
         _window?.SetIconRgba(width, height, rgba);
     }
 
@@ -351,7 +524,7 @@ public sealed class FerroWpfWindowHost : ILibreWpfWindowHost
             return;
         }
 
-        _window?.RequestRedraw();
+        MarkRenderDirty();
     }
 
     public LibreWpfWindowMetrics GetMetrics()
@@ -409,11 +582,6 @@ public sealed class FerroWpfWindowHost : ILibreWpfWindowHost
         return _pump?.PumpEvents(timeoutMs) ?? 0;
     }
 
-    /// <summary>
-    /// Processes a single <c>'FHE1'</c> <see cref="FerroHostEventRecord"/> with minimal/zero
-    /// allocations, updating cached metrics, raising typed host events, and forwarding input
-    /// into <see cref="PortableWpfServiceRegistry"/> when a source WPF window is attached.
-    /// </summary>
     public void DispatchEventRecord(in FerroHostEventRecord record)
     {
         if (_disposed)
@@ -438,6 +606,8 @@ public sealed class FerroWpfWindowHost : ILibreWpfWindowHost
                 {
                     _compositionTarget.Resize((uint)physicalW, (uint)physicalH, (float)_scaleFactor);
                 }
+                _presentationSource?.SetClientSize(logicalW, logicalH);
+                MarkRenderDirty();
                 Resized?.Invoke(new LibreWpfResizeEvent(logicalW, logicalH, physicalW, physicalH, reason));
                 break;
             }
@@ -447,6 +617,7 @@ public sealed class FerroWpfWindowHost : ILibreWpfWindowHost
                 FerroEventReader.UnpackMoved(in record, out int x, out int y);
                 _posX = x;
                 _posY = y;
+                _presentationSource?.SetClientOrigin(x * _scaleFactor, y * _scaleFactor);
                 if (_sourceWindow is IPortableWindowLocationSink locSink)
                 {
                     locSink.OnPortableWindowLocationChanged(x, y);
@@ -474,6 +645,9 @@ public sealed class FerroWpfWindowHost : ILibreWpfWindowHost
                     uint ph = (uint)Math.Max(1, Math.Round(_height * _scaleFactor));
                     _compositionTarget.Resize(pw, ph, (float)_scaleFactor);
                 }
+                _presentationSource?.SetDeviceScale(_scaleFactor, _scaleFactor);
+                _presentationSource?.SetClientSize(_width, _height);
+                MarkRenderDirty();
                 ScaleFactorChanged?.Invoke(new LibreWpfScaleChangedEvent(_scaleFactor, newW, newH));
                 break;
             }
@@ -510,6 +684,10 @@ public sealed class FerroWpfWindowHost : ILibreWpfWindowHost
             case FerroHostEventKind.RedrawRequested:
             {
                 FerroEventReader.UnpackRedrawRect(in record, out float dx, out float dy, out float dw, out float dh);
+                if (!_hasPresentedFrame || (dw > 0f && dh > 0f))
+                {
+                    MarkRenderDirty();
+                }
                 RedrawRequested?.Invoke(new LibreWpfRedrawEvent(dx, dy, dw, dh));
                 break;
             }
@@ -518,6 +696,7 @@ public sealed class FerroWpfWindowHost : ILibreWpfWindowHost
             {
                 FerroEventReader.UnpackWindowStateChanged(in record, out FerroHostWindowState state, out bool occluded);
                 _windowState = MapWindowState(state);
+                MarkRenderDirty();
                 WindowStateChanged?.Invoke(_windowState, occluded);
                 break;
             }
@@ -544,7 +723,7 @@ public sealed class FerroWpfWindowHost : ILibreWpfWindowHost
                     DeviceKind: 0,
                     Text: null);
                 InputReceived?.Invoke(evt);
-                ForwardPortableInput(in evt);
+                ForwardPortableInput(in evt, clickCount: 0);
                 break;
             }
 
@@ -563,7 +742,7 @@ public sealed class FerroWpfWindowHost : ILibreWpfWindowHost
                     DeviceKind: 0,
                     Text: text);
                 InputReceived?.Invoke(evt);
-                ForwardPortableInput(in evt);
+                ForwardPortableInput(in evt, clickCount: 0);
                 break;
             }
 
@@ -589,7 +768,7 @@ public sealed class FerroWpfWindowHost : ILibreWpfWindowHost
                     DeviceKind: deviceKind,
                     Text: null);
                 InputReceived?.Invoke(evt);
-                ForwardPortableInput(in evt);
+                ForwardPortableInput(in evt, clickCount: 0);
                 break;
             }
 
@@ -604,6 +783,23 @@ public sealed class FerroWpfWindowHost : ILibreWpfWindowHost
                     out int button,
                     out ulong pointerId);
                 LibreWpfHostModifiers mods = RemapFerroModifiers(ferroMods);
+                int clickCount = 0;
+                if (isPressed)
+                {
+                    ulong now = record.TimestampMs > 0 ? record.TimestampMs : (ulong)Environment.TickCount64;
+                    bool isMulti = button == _lastClickButton
+                        && now >= _lastClickMs
+                        && (now - _lastClickMs) <= 500UL
+                        && MathF.Abs(x - _lastClickX) <= 4f
+                        && MathF.Abs(y - _lastClickY) <= 4f;
+                    _clickCount = isMulti ? Math.Min(_clickCount + 1, 3) : 1;
+                    _lastClickMs = now;
+                    _lastClickButton = button;
+                    _lastClickX = x;
+                    _lastClickY = y;
+                    clickCount = _clickCount;
+                }
+
                 var evt = new LibreWpfHostInputEvent(
                     isPressed ? LibreWpfHostInputEventKind.PointerDown : LibreWpfHostInputEventKind.PointerUp,
                     record.TimestampMs,
@@ -616,7 +812,7 @@ public sealed class FerroWpfWindowHost : ILibreWpfWindowHost
                     DeviceKind: 0,
                     Text: null);
                 InputReceived?.Invoke(evt);
-                ForwardPortableInput(in evt);
+                ForwardPortableInput(in evt, clickCount);
                 break;
             }
 
@@ -643,7 +839,7 @@ public sealed class FerroWpfWindowHost : ILibreWpfWindowHost
                     DeviceKind: 0,
                     Text: null);
                 InputReceived?.Invoke(evt);
-                ForwardPortableInput(in evt);
+                ForwardPortableInput(in evt, clickCount: 0);
                 break;
             }
 
@@ -669,7 +865,7 @@ public sealed class FerroWpfWindowHost : ILibreWpfWindowHost
                     DeviceKind: deviceKind,
                     Text: null);
                 InputReceived?.Invoke(evt);
-                ForwardPortableInput(in evt);
+                ForwardPortableInput(in evt, clickCount: 0);
                 break;
             }
 
@@ -695,7 +891,7 @@ public sealed class FerroWpfWindowHost : ILibreWpfWindowHost
                     DeviceKind: deviceKind,
                     Text: null);
                 InputReceived?.Invoke(evt);
-                ForwardPortableInput(in evt);
+                ForwardPortableInput(in evt, clickCount: 0);
                 break;
             }
 
@@ -718,7 +914,7 @@ public sealed class FerroWpfWindowHost : ILibreWpfWindowHost
                         PointerOrDeviceId: 0UL,
                         DeviceKind: 0,
                         Text: text);
-                    ForwardPortableInput(in textEvt);
+                    ForwardPortableInput(in textEvt, clickCount: 0);
                 }
                 break;
             }
@@ -738,9 +934,9 @@ public sealed class FerroWpfWindowHost : ILibreWpfWindowHost
         }
     }
 
-    private void ForwardPortableInput(in LibreWpfHostInputEvent evt)
+    private void ForwardPortableInput(in LibreWpfHostInputEvent evt, int clickCount)
     {
-        if (_sourceWindow is null)
+        if (_sourceWindow is null && _presentationSource is null)
         {
             return;
         }
@@ -752,9 +948,9 @@ public sealed class FerroWpfWindowHost : ILibreWpfWindowHost
             return;
         }
 
-        // Fast native pointer input service path when supported by PresentationFramework.
-        if (activation is IPortableNativePointerInputService nativePointer &&
-            TryBuildPortablePointerInput(in evt, out PortablePointerInput? pointerInput) &&
+        if (_sourceWindow is not null &&
+            activation is IPortableNativePointerInputService nativePointer &&
+            TryBuildPortablePointerInput(in evt, clickCount, out PortablePointerInput? pointerInput) &&
             pointerInput is not null &&
             nativePointer.TryProcessNativePointerInputEvent(
                 _sourceWindow,
@@ -762,6 +958,7 @@ public sealed class FerroWpfWindowHost : ILibreWpfWindowHost
                 (int)evt.Modifiers,
                 out _))
         {
+            MarkRenderDirty();
             return;
         }
 
@@ -773,8 +970,9 @@ public sealed class FerroWpfWindowHost : ILibreWpfWindowHost
                     kind: PortableInputTextInput,
                     character: ch,
                     modifiers: (int)evt.Modifiers);
-                activation.TryProcessInputEvent(_sourceWindow, portableText);
+                DispatchToWindowOrSource(activation, portableText);
             }
+            MarkRenderDirty();
             return;
         }
 
@@ -796,8 +994,6 @@ public sealed class FerroWpfWindowHost : ILibreWpfWindowHost
             return;
         }
 
-        // Map FerroUI button codes (0=Left, 1=Right, 2=Middle, 3=Back, 4=Forward)
-        // to LibreWPF WpfMouseButton (0=None, 1=Left, 2=Right, 3=Middle, 4=XButton1, 5=XButton2, 6=Other).
         int wpfButton = evt.Button switch
         {
             < 0 => 0,
@@ -809,9 +1005,10 @@ public sealed class FerroWpfWindowHost : ILibreWpfWindowHost
             _ => 6,
         };
 
+        string? keyName = evt.Key != 0 ? MapFerroKeyToWpfName(evt.Key) : null;
         var portableEvent = new PortableWindowInputEvent(
             kind: portableKind,
-            key: evt.Key != 0 ? evt.Key.ToString() : null,
+            key: keyName,
             scanCode: evt.PhysicalKey,
             character: null,
             x: evt.X,
@@ -821,10 +1018,53 @@ public sealed class FerroWpfWindowHost : ILibreWpfWindowHost
             button: wpfButton,
             modifiers: (int)evt.Modifiers);
 
-        activation.TryProcessInputEvent(_sourceWindow, portableEvent);
+        DispatchToWindowOrSource(activation, portableEvent);
+        MarkRenderDirty();
     }
 
-    private static bool TryBuildPortablePointerInput(in LibreWpfHostInputEvent evt, out PortablePointerInput? input)
+    private void DispatchToWindowOrSource(
+        IPortableWindowActivationServiceRegistrar activation,
+        PortableWindowInputEvent portableEvent)
+    {
+        if (_sourceWindow is not null)
+        {
+            activation.TryProcessInputEvent(_sourceWindow, portableEvent);
+        }
+        else if (_presentationSource is not null)
+        {
+            activation.TryProcessPresentationSourceInputEvent(_presentationSource.RawSource, portableEvent);
+        }
+    }
+
+    public static string MapFerroKeyToWpfName(int ferroKey)
+    {
+        if ((uint)ferroKey < (uint)s_wpfKeyNames.Length)
+        {
+            return s_wpfKeyNames[ferroKey];
+        }
+        return ferroKey.ToString();
+    }
+
+    private static LibreWpfCursorKind MapWpfCursorName(string cursorName) => cursorName switch
+    {
+        "Hand" => LibreWpfCursorKind.Hand,
+        "IBeam" => LibreWpfCursorKind.IBeam,
+        "Cross" => LibreWpfCursorKind.Cross,
+        "Wait" => LibreWpfCursorKind.Wait,
+        "AppStarting" => LibreWpfCursorKind.AppStarting,
+        "No" => LibreWpfCursorKind.No,
+        "Help" => LibreWpfCursorKind.Help,
+        "SizeAll" => LibreWpfCursorKind.SizeAll,
+        "SizeWE" => LibreWpfCursorKind.SizeWestEast,
+        "SizeNS" => LibreWpfCursorKind.SizeNorthSouth,
+        "SizeNESW" => LibreWpfCursorKind.TopRightCorner,
+        "SizeNWSE" => LibreWpfCursorKind.TopLeftCorner,
+        "UpArrow" => LibreWpfCursorKind.UpArrow,
+        "None" => LibreWpfCursorKind.None,
+        _ => LibreWpfCursorKind.Arrow,
+    };
+
+    private static bool TryBuildPortablePointerInput(in LibreWpfHostInputEvent evt, int clickCount, out PortablePointerInput? input)
     {
         PortablePointerEventKind? kind = evt.Kind switch
         {
@@ -845,7 +1085,7 @@ public sealed class FerroWpfWindowHost : ILibreWpfWindowHost
 
         bool isButtonEvent = kind.Value is PortablePointerEventKind.Down or PortablePointerEventKind.Up;
         int button = isButtonEvent ? Math.Clamp(evt.Button, 0, 63) : -1;
-        int clickCount = kind.Value == PortablePointerEventKind.Down ? 1 : 0;
+        int effectiveClicks = kind.Value == PortablePointerEventKind.Down ? Math.Max(1, clickCount) : 0;
         double timestampSec = evt.TimestampMs / 1000.0;
 
         input = new PortablePointerInput(
@@ -854,17 +1094,13 @@ public sealed class FerroWpfWindowHost : ILibreWpfWindowHost
             evt.Y,
             timestampSec,
             button,
-            clickCount,
+            effectiveClicks,
             (PortablePointerModifiers)(int)evt.Modifiers,
             scrollX: kind.Value == PortablePointerEventKind.Scroll ? evt.DeltaX : 0.0,
             scrollY: kind.Value == PortablePointerEventKind.Scroll ? evt.DeltaY : 0.0);
         return true;
     }
 
-    /// <summary>
-    /// Remaps FerroUI's <c>KeyModifiers</c> bitmask (<c>Alt=1, Control=2, Shift=4, Meta=8</c>)
-    /// to LibreWPF's <see cref="LibreWpfHostModifiers"/> (<c>Shift=1, Control=2, Alt=4, Super=8</c>).
-    /// </summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static LibreWpfHostModifiers RemapFerroModifiers(uint ferroModifiers)
     {
@@ -894,6 +1130,22 @@ public sealed class FerroWpfWindowHost : ILibreWpfWindowHost
         _ => FerroHostWindowState.Normal,
     };
 
+    private void DetachPresentationSource()
+    {
+        IFerroPresentationSourceAdapter? src = Interlocked.Exchange(ref _presentationSource, null);
+        if (src is not null)
+        {
+            src.RenderRequested -= OnPresentationSourceRenderRequested;
+            src.CursorRequested -= OnPresentationSourceCursorRequested;
+            src.HitTestOverride = null;
+            if (_ownsPresentationSource)
+            {
+                src.Dispose();
+            }
+        }
+        _ownsPresentationSource = false;
+    }
+
     public void Dispose()
     {
         if (_disposed)
@@ -902,6 +1154,11 @@ public sealed class FerroWpfWindowHost : ILibreWpfWindowHost
         }
 
         _disposed = true;
+        _mediaContextRegistration?.Dispose();
+        _mediaContextRegistration = null;
+        _dispatcherIdleWorkRegistration?.Dispose();
+        _dispatcherIdleWorkRegistration = null;
+        DetachPresentationSource();
         _pump?.UnregisterWindow(_windowId, this);
         _compositionTarget?.Dispose();
         _compositionTarget = null;

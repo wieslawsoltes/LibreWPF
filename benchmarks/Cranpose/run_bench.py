@@ -42,6 +42,16 @@ def default_executable(app: str, config: str) -> Path:
             if candidate.exists():
                 return candidate
         return base / f"PerfLibreWpf{ext}"
+    if app == "librewpf-ferroui":
+        base = HERE / "PerfLibreWpfFerroUI" / "bin" / config / "net10.0-windows"
+        for candidate in [
+            base / f"PerfLibreWpfFerroUI{ext}",
+            *sorted(base.glob(f"*/PerfLibreWpfFerroUI{ext}")),
+            *sorted(base.glob(f"*/publish/PerfLibreWpfFerroUI{ext}")),
+        ]:
+            if candidate.exists():
+                return candidate
+        return base / f"PerfLibreWpfFerroUI{ext}"
     if app == "dotnet-wpf":
         base = HERE / "PerfDotNetWpf" / "bin" / config / "net10.0-windows"
         for candidate in [
