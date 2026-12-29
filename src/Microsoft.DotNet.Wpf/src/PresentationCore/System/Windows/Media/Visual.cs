@@ -75,7 +75,7 @@ namespace System.Windows.Media
     /// Derived Visuals render their content first and then render the children, or in other
     /// words, the content of a Visual is always behind the content of its children.
     /// </summary>
-    public abstract partial class Visual : DependencyObject, DUCE.IResource, IPortableVisualChildrenSource, IPortableVisualStateSource, IPortableVisualBoundsSource
+    public abstract partial class Visual : DependencyObject, DUCE.IResource, IPortableVisualChildrenSource, IPortableVisualStateSource, IPortableVisualFastStateSource, IPortableVisualSubtreeVersionSource, IPortableVisualBoundsSource
     {
         // --------------------------------------------------------------------
         //
@@ -2581,6 +2581,52 @@ namespace System.Windows.Media
             return true;
         }
 
+        private static ulong s_nextPortableSubtreeVersion = 1;
+        private ulong _portableSubtreeVersion = 1;
+
+        ulong IPortableVisualSubtreeVersionSource.PortableVisualSubtreeVersion => _portableSubtreeVersion;
+
+        internal void BumpPortableSubtreeVersion()
+        {
+            ulong next = System.Threading.Interlocked.Increment(ref s_nextPortableSubtreeVersion);
+            Visual current = this;
+            while (current != null)
+            {
+                current._portableSubtreeVersion = next;
+                current = current._parent as Visual;
+            }
+        }
+
+        bool IPortableVisualFastStateSource.TryGetPortableVisualFastState(out PortableVisualFastState state)
+        {
+            return TryGetPortableVisualFastStateCore(out state);
+        }
+
+        internal virtual bool TryGetPortableVisualFastStateCore(out PortableVisualFastState state)
+        {
+            Vector offset = VisualOffset;
+            Rect? scrollableAreaClip = VisualScrollableAreaClip;
+            state = new PortableVisualFastState
+            {
+                Visibility = PortableVisualVisibility.Visible,
+                Offset = new PortablePoint(offset.X, offset.Y),
+                Transform = VisualTransform,
+                Clip = VisualClip,
+                HasScrollableAreaClip = scrollableAreaClip.HasValue,
+                ScrollableAreaClip = scrollableAreaClip.HasValue
+                    ? new PortableRect(
+                        scrollableAreaClip.Value.X,
+                        scrollableAreaClip.Value.Y,
+                        scrollableAreaClip.Value.Width,
+                        scrollableAreaClip.Value.Height)
+                    : PortableRect.Empty,
+                Opacity = VisualOpacity,
+                Effect = VisualEffectInternal,
+                BitmapEffect = VisualBitmapEffectInternal,
+            };
+            return true;
+        }
+
         bool IPortableVisualStateSource.TryGetPortableVisualState(out PortableVisualState state)
         {
             Vector offset = VisualOffset;
@@ -2638,7 +2684,7 @@ namespace System.Windows.Media
                 HasCacheMode = cacheMode != null,
                 CacheMode = cacheMode,
                 HasBitmapScalingMode = bitmapScalingMode != BitmapScalingMode.Unspecified,
-                BitmapScalingMode = bitmapScalingMode,
+                BitmapScalingMode = bitmapScalingMode != BitmapScalingMode.Unspecified ? bitmapScalingMode : null,
                 HasPortableBitmapScalingMode = bitmapScalingMode != BitmapScalingMode.Unspecified,
                 PortableBitmapScalingMode = bitmapScalingMode switch
                 {
@@ -2648,19 +2694,19 @@ namespace System.Windows.Media
                     _ => PortableBitmapScalingMode.Unspecified
                 },
                 HasEdgeMode = edgeMode != EdgeMode.Unspecified,
-                EdgeMode = edgeMode,
+                EdgeMode = edgeMode != EdgeMode.Unspecified ? edgeMode : null,
                 HasPortableEdgeMode = edgeMode != EdgeMode.Unspecified,
                 PortableEdgeMode = edgeMode == EdgeMode.Aliased
                     ? PortableEdgeMode.Aliased
                     : PortableEdgeMode.Unspecified,
                 HasClearTypeHint = clearTypeHint != ClearTypeHint.Auto,
-                ClearTypeHint = clearTypeHint,
+                ClearTypeHint = clearTypeHint != ClearTypeHint.Auto ? clearTypeHint : null,
                 HasPortableClearTypeHint = clearTypeHint != ClearTypeHint.Auto,
                 PortableClearTypeHint = clearTypeHint == ClearTypeHint.Enabled
                     ? PortableClearTypeHint.Enabled
                     : PortableClearTypeHint.Auto,
                 HasTextRenderingMode = textRenderingMode != TextRenderingMode.Auto,
-                TextRenderingMode = textRenderingMode,
+                TextRenderingMode = textRenderingMode != TextRenderingMode.Auto ? textRenderingMode : null,
                 HasPortableTextRenderingMode = textRenderingMode != TextRenderingMode.Auto,
                 PortableTextRenderingMode = textRenderingMode switch
                 {
@@ -2670,7 +2716,7 @@ namespace System.Windows.Media
                     _ => PortableTextRenderingMode.Auto
                 },
                 HasTextHintingMode = textHintingMode != TextHintingMode.Auto,
-                TextHintingMode = textHintingMode,
+                TextHintingMode = textHintingMode != TextHintingMode.Auto ? textHintingMode : null,
                 HasPortableTextHintingMode = textHintingMode != TextHintingMode.Auto,
                 PortableTextHintingMode = textHintingMode switch
                 {
@@ -5419,6 +5465,7 @@ namespace System.Windows.Media
             VisualFlags flags,
             VisualProxyFlags proxyFlags)
         {
+            e?.BumpPortableSubtreeVersion();
             while ((e != null) &&
                    (!e.CheckFlagsAnd(flags) || !e.CheckFlagsOnAllChannels(proxyFlags)))
             {

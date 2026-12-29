@@ -71,7 +71,7 @@ public sealed class FerroWpfWindowHost : ILibreWpfWindowHost
     private bool _isFocused;
     private bool _isClosing;
     private bool _disposed;
-    private volatile bool _renderDirty = true;
+    private int _renderDirtyFlag = 1;
     private bool _hasPresentedFrame;
     private LibreWpfWindowState _windowState;
 
@@ -203,7 +203,7 @@ public sealed class FerroWpfWindowHost : ILibreWpfWindowHost
 
     public bool IsDisposed => _disposed;
 
-    public bool RenderDirty => _renderDirty;
+    public bool RenderDirty => Volatile.Read(ref _renderDirtyFlag) != 0;
 
     public bool HasPresentedFrame => _hasPresentedFrame;
 
@@ -272,15 +272,15 @@ public sealed class FerroWpfWindowHost : ILibreWpfWindowHost
 
     public void MarkRenderDirty()
     {
-        _renderDirty = true;
-        _pump?.Wake();
+        if (Interlocked.Exchange(ref _renderDirtyFlag, 1) == 0)
+        {
+            _pump?.Wake();
+        }
     }
 
     internal bool ConsumeRenderDirty()
     {
-        bool dirty = _renderDirty;
-        _renderDirty = false;
-        return dirty;
+        return Interlocked.Exchange(ref _renderDirtyFlag, 0) != 0;
     }
 
     internal void MarkFramePresented()
@@ -916,6 +916,107 @@ public sealed class FerroWpfWindowHost : ILibreWpfWindowHost
                         Text: text);
                     ForwardPortableInput(in textEvt, clickCount: 0);
                 }
+                break;
+            }
+
+            case FerroHostEventKind.PointerCancel:
+            {
+                var evt = new LibreWpfHostInputEvent(
+                    LibreWpfHostInputEventKind.PointerLeave,
+                    record.TimestampMs,
+                    record.F32_0, record.F32_1, 0, 0,
+                    Button: -1,
+                    Key: 0,
+                    PhysicalKey: 0,
+                    Modifiers: LibreWpfHostModifiers.None,
+                    PointerOrDeviceId: record.U64_0,
+                    DeviceKind: 2,
+                    Text: null);
+                InputReceived?.Invoke(evt);
+                ForwardPortableInput(in evt, clickCount: 0);
+                break;
+            }
+
+            case FerroHostEventKind.Touch:
+            {
+                FerroEventReader.UnpackTouch(
+                    in record,
+                    out float x,
+                    out float y,
+                    out _,
+                    out uint phase,
+                    out uint ferroMods,
+                    out ulong pointerId);
+                LibreWpfHostInputEventKind kind = phase switch
+                {
+                    0u => LibreWpfHostInputEventKind.PointerDown,
+                    1u => LibreWpfHostInputEventKind.PointerMove,
+                    2u => LibreWpfHostInputEventKind.PointerUp,
+                    _ => LibreWpfHostInputEventKind.PointerLeave,
+                };
+                int button = phase is 0u or 2u ? 0 : -1;
+                var evt = new LibreWpfHostInputEvent(
+                    kind,
+                    record.TimestampMs,
+                    x, y, 0, 0,
+                    Button: button,
+                    Key: 0,
+                    PhysicalKey: 0,
+                    Modifiers: RemapFerroModifiers(ferroMods),
+                    PointerOrDeviceId: pointerId,
+                    DeviceKind: 2,
+                    Text: null);
+                InputReceived?.Invoke(evt);
+                ForwardPortableInput(in evt, clickCount: phase == 0u ? 1 : 0);
+                break;
+            }
+
+            case FerroHostEventKind.PinchGesture:
+            {
+                FerroEventReader.UnpackPinchGesture(
+                    in record,
+                    out float x,
+                    out float y,
+                    out float deltaX,
+                    out float deltaY,
+                    out _,
+                    out uint ferroMods);
+                float wheelDelta = deltaY != 0f ? deltaY : deltaX;
+                var evt = new LibreWpfHostInputEvent(
+                    LibreWpfHostInputEventKind.PointerWheel,
+                    record.TimestampMs,
+                    x, y, 0, wheelDelta,
+                    Button: -1,
+                    Key: 0,
+                    PhysicalKey: 0,
+                    Modifiers: RemapFerroModifiers(ferroMods) | LibreWpfHostModifiers.Control,
+                    PointerOrDeviceId: 0UL,
+                    DeviceKind: 2,
+                    Text: null);
+                InputReceived?.Invoke(evt);
+                ForwardPortableInput(in evt, clickCount: 0);
+                break;
+            }
+
+            case FerroHostEventKind.Suspended:
+            {
+                bool suspended = (record.Flags & 1u) != 0u;
+                if (!suspended)
+                {
+                    MarkRenderDirty();
+                }
+                break;
+            }
+
+            case FerroHostEventKind.MemoryWarning:
+            {
+                _compositionTarget?.ResourceCache.DrainPendingRetirements();
+                break;
+            }
+
+            case FerroHostEventKind.ThemeChanged:
+            {
+                MarkRenderDirty();
                 break;
             }
 

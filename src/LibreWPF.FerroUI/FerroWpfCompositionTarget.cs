@@ -160,14 +160,10 @@ public sealed class FerroWpfCompositionTarget : ILibreWpfCompositionTarget, ILib
             return _lastFrameStats;
         }
 
-        if (_writer.CommandCount > 0)
-        {
-            _writer.Flush(_compositor, _target);
-        }
-
+        FerroHostFrameStats nativeStats = _writer.FlushAndRender(_compositor, _target, timestampSec);
+        _resources.OnFrameCompleted();
         _resources.DrainPendingRetirements();
 
-        FerroHostFrameStats nativeStats = _compositor.RenderFrame(_target, timestampSec);
         _lastFrameStats = new LibreWpfFrameStats(
             nativeStats.DirtyRectCount,
             nativeStats.VisualsRendered,
@@ -478,6 +474,32 @@ public sealed class FerroWpfCompositionTarget : ILibreWpfCompositionTarget, ILib
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void DrawGlyphRun(ulong glyphRunHandle, float x, float y, uint rgba8)
         => _writer.DrawGlyphRun(glyphRunHandle, x, y, rgba8);
+
+    public void DrawPositionedGlyphs(
+        ulong fontHandle,
+        float fontSize,
+        float baselineX,
+        float baselineY,
+        uint rgba8,
+        ReadOnlySpan<ushort> glyphIds,
+        ReadOnlySpan<float> advances = default,
+        ReadOnlySpan<float> offsetsXy = default)
+        => _writer.DrawPositionedGlyphs(fontHandle, fontSize, baselineX, baselineY, rgba8, glyphIds, advances, offsetsXy);
+
+    public void DrawPolyline(
+        ReadOnlySpan<float> xyPoints,
+        uint strokeRgba8,
+        float strokeWidth,
+        LibreWpfLineCap cap = LibreWpfLineCap.Flat,
+        uint join = 0u,
+        bool closed = false)
+        => _writer.DrawPolyline(
+            xyPoints,
+            strokeRgba8,
+            strokeWidth,
+            (FerroHostLineCap)(uint)cap,
+            (FerroHostLineJoin)join,
+            closed);
 
     public void DrawLinearGradientRectangle(
         float x,

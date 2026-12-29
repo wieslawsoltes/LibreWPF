@@ -125,9 +125,29 @@ namespace System.Windows.Media
            return false;
         }
 
+        private PortableGeometryPath _cachedFrozenPortablePath;
+
         bool IPortableGeometryPathSource.TryGetPortableGeometryPath(out PortableGeometryPath path)
         {
             ReadPreamble();
+            if (IsFrozen)
+            {
+                PortableGeometryPath cached = _cachedFrozenPortablePath;
+                if (cached != null)
+                {
+                    path = cached;
+                    return true;
+                }
+
+                if (TryGetPortableGeometryPathCore(out path))
+                {
+                    _cachedFrozenPortablePath = path;
+                    return true;
+                }
+
+                return false;
+            }
+
             return TryGetPortableGeometryPathCore(out path);
         }
 

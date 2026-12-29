@@ -24,10 +24,27 @@ public sealed class FerroTextShaperAndInteropTests : IDisposable
     }
 
     [Fact]
-    public void FerroHostApiStructSize_MatchesExact61FunctionSlots()
+    public void FerroHostApiStructSize_MatchesExact64FunctionSlots()
     {
-        int expected = 8 + (61 * IntPtr.Size);
+        int expected = 8 + (64 * IntPtr.Size);
         Assert.Equal(expected, Unsafe.SizeOf<FerroHostApi>());
+    }
+
+    [Fact]
+    public void RenderBackendOptions_MapsSkiaGraphiteAndAllSixPlatforms()
+    {
+        Assert.True(LibreWpfHostOptions.TryParseRenderBackendKind("SkiaGraphite", out LibreWpfRenderBackendKind parsed));
+        Assert.Equal(LibreWpfRenderBackendKind.SkiaGraphite, parsed);
+        Assert.Equal(FerroHostRenderBackend.SkiaGraphite, FerroWpfBackendProvider.MapRenderBackend(parsed));
+        Assert.Equal(FerroHostWindowBackend.LinuxFb, FerroWpfBackendProvider.MapWindowBackend(LibreWpfWindowBackendKind.LinuxFb));
+        Assert.Equal(FerroHostWindowBackend.Android, FerroWpfBackendProvider.MapWindowBackend(LibreWpfWindowBackendKind.Android));
+        Assert.Equal(FerroHostWindowBackend.IOS, FerroWpfBackendProvider.MapWindowBackend(LibreWpfWindowBackendKind.IOS));
+        Assert.Equal(FerroHostWindowBackend.Browser, FerroWpfBackendProvider.MapWindowBackend(LibreWpfWindowBackendKind.Browser));
+
+        LibreWpfBackendCapabilities caps = FerroWpfBackendProvider.MapCapabilities(
+            FerroHostCapabilities.WinAndroid | FerroHostCapabilities.RenSkiaGraphite);
+        Assert.True((caps & LibreWpfBackendCapabilities.NativeWindowing) != 0);
+        Assert.True((caps & LibreWpfBackendCapabilities.ImmediateDrawing) != 0);
     }
 
     [Fact]

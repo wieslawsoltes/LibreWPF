@@ -139,6 +139,35 @@ class FerroUiSdkTests(unittest.TestCase):
                         self.assertEqual("Wayland", host_opts.get("LibreWPF.FerroUI.WindowBackend"))
                         self.assertEqual("VelloGpu", host_opts.get("LibreWPF.FerroUI.RenderBackend"))
 
+    def test_ferroui_accepts_skia_graphite_and_all_six_platform_window_backends(self):
+        matrix = (
+            ("Win32", "SkiaGraphite"),
+            ("MacOS", "SkiaGraphite"),
+            ("Wayland", "SkiaGraphite"),
+            ("X11", "ProGpuRust"),
+            ("LinuxFb", "VelloHybrid"),
+            ("Android", "SkiaGraphite"),
+            ("IOS", "SkiaGraphite"),
+            ("Browser", "VelloCpu"),
+        )
+        with tempfile.TemporaryDirectory(prefix="librewpf-ferroui-matrix-") as temporary:
+            root = Path(temporary).resolve()
+            for win_backend, ren_backend in matrix:
+                with self.subTest(window=win_backend, render=ren_backend):
+                    props = f"""
+                        <LibreWpfBackend>FerroUI</LibreWpfBackend>
+                        <LibreWpfWindowBackend>{win_backend}</LibreWpfWindowBackend>
+                        <LibreWpfRenderBackend>{ren_backend}</LibreWpfRenderBackend>
+                    """
+                    result, data = self.evaluate(root, props)
+                    self.assertEqual(0, result.returncode, result.stdout)
+                    host_opts = {
+                        o["Identity"]: o["Value"]
+                        for o in data["Items"]["RuntimeHostConfigurationOption"]
+                    }
+                    self.assertEqual(win_backend, host_opts.get("LibreWPF.FerroUI.WindowBackend"))
+                    self.assertEqual(ren_backend, host_opts.get("LibreWPF.FerroUI.RenderBackend"))
+
     def test_ferroui_project_mode_uses_project_reference(self):
         with tempfile.TemporaryDirectory(prefix="librewpf-ferroui-proj-") as temporary:
             root = Path(temporary).resolve()

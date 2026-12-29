@@ -9,18 +9,9 @@ namespace System.Windows.Media
     internal static class PortableMediaContextRenderService
     {
         private static readonly object s_lock = new object();
-        private static readonly List<Action<object, TimeSpan>> s_renderRequests = new List<Action<object, TimeSpan>>();
+        private static volatile Action<object, TimeSpan>[] s_renderRequests = Array.Empty<Action<object, TimeSpan>>();
 
-        internal static bool IsEnabled
-        {
-            get
-            {
-                lock (s_lock)
-                {
-                    return s_renderRequests.Count != 0;
-                }
-            }
-        }
+        internal static bool IsEnabled => s_renderRequests.Length != 0;
 
         internal static IDisposable Register(Action requestRender)
         {
@@ -40,7 +31,11 @@ namespace System.Windows.Media
 
             lock (s_lock)
             {
-                s_renderRequests.Add(requestRender);
+                Action<object, TimeSpan>[] current = s_renderRequests;
+                var next = new Action<object, TimeSpan>[current.Length + 1];
+                Array.Copy(current, next, current.Length);
+                next[current.Length] = requestRender;
+                s_renderRequests = next;
             }
 
             return new Registration(requestRender);
@@ -63,20 +58,15 @@ namespace System.Windows.Media
 
         internal static void RequestRender(object invalidatedSource, TimeSpan delay)
         {
+            Action<object, TimeSpan>[] renderRequests = s_renderRequests;
+            if (renderRequests.Length == 0)
+            {
+                return;
+            }
+
             if (delay < TimeSpan.Zero)
             {
                 delay = TimeSpan.Zero;
-            }
-
-            Action<object, TimeSpan>[] renderRequests;
-            lock (s_lock)
-            {
-                if (s_renderRequests.Count == 0)
-                {
-                    return;
-                }
-
-                renderRequests = s_renderRequests.ToArray();
             }
 
             for (int i = 0; i < renderRequests.Length; i++)
@@ -105,7 +95,30 @@ namespace System.Windows.Media
                 _requestRender = null;
                 lock (s_lock)
                 {
-                    s_renderRequests.Remove(requestRender);
+                    Action<object, TimeSpan>[] current = s_renderRequests;
+                    int idx = Array.IndexOf(current, requestRender);
+                    if (idx < 0)
+                    {
+                        return;
+                    }
+
+                    if (current.Length == 1)
+                    {
+                        s_renderRequests = Array.Empty<Action<object, TimeSpan>>();
+                    }
+                    else
+                    {
+                        var next = new Action<object, TimeSpan>[current.Length - 1];
+                        if (idx > 0)
+                        {
+                            Array.Copy(current, 0, next, 0, idx);
+                        }
+                        if (idx + 1 < current.Length)
+                        {
+                            Array.Copy(current, idx + 1, next, idx, current.Length - idx - 1);
+                        }
+                        s_renderRequests = next;
+                    }
                 }
             }
         }

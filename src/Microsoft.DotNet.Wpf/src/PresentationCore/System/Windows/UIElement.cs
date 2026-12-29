@@ -157,6 +157,40 @@ namespace System.Windows
             return true;
         }
 
+        internal override bool TryGetPortableVisualFastStateCore(out PortableVisualFastState state)
+        {
+            Vector offset = VisualOffset;
+            Rect? scrollableAreaClip = VisualScrollableAreaClip;
+            Size renderSize = RenderSize;
+            state = new PortableVisualFastState
+            {
+                Visibility = Visibility switch
+                {
+                    Visibility.Hidden => PortableVisualVisibility.Hidden,
+                    Visibility.Collapsed => PortableVisualVisibility.Collapsed,
+                    _ => PortableVisualVisibility.Visible
+                },
+                Offset = new PortablePoint(offset.X, offset.Y),
+                Transform = VisualTransform,
+                Clip = VisualClip,
+                HasScrollableAreaClip = scrollableAreaClip.HasValue,
+                ScrollableAreaClip = scrollableAreaClip.HasValue
+                    ? new PortableRect(
+                        scrollableAreaClip.Value.X,
+                        scrollableAreaClip.Value.Y,
+                        scrollableAreaClip.Value.Width,
+                        scrollableAreaClip.Value.Height)
+                    : PortableRect.Empty,
+                Opacity = VisualOpacity,
+                Effect = VisualEffectInternal,
+                BitmapEffect = VisualBitmapEffectInternal,
+                HasRenderSize = true,
+                RenderSize = new PortableSize(renderSize.Width, renderSize.Height),
+                ClipToBounds = ClipToBounds,
+            };
+            return true;
+        }
+
         #region AllowDrop
 
         /// <summary>
@@ -1355,6 +1389,7 @@ namespace System.Windows
             {
                 _size = value;
                 InvalidateHitTestBounds();
+                BumpPortableSubtreeVersion();
             }
         }
 
@@ -3044,6 +3079,7 @@ namespace System.Windows
 
         private void switchVisibilityIfNeeded(Visibility visibility)
         {
+            BumpPortableSubtreeVersion();
             switch(visibility)
             {
                 case Visibility.Visible:

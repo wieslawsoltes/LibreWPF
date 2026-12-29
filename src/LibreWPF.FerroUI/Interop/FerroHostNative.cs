@@ -1,3 +1,6 @@
+// Licensed to the .NET Foundation under one or more agreements.
+// The .NET Foundation licenses this file to you under the MIT license.
+
 using System;
 using System.IO;
 using System.Reflection;
@@ -86,6 +89,11 @@ public enum FerroHostCapabilities : ulong
     RenProGpuRust = 1UL << 15,
     TextHarfBuzz = 1UL << 16,
     CompositorRetained = 1UL << 17,
+    WinLinuxFb = 1UL << 18,
+    WinIOS = 1UL << 19,
+    WinAndroid = 1UL << 20,
+    WinBrowser = 1UL << 21,
+    RenSkiaGraphite = 1UL << 22,
 }
 
 public enum FerroHostWindowBackend : uint
@@ -115,6 +123,7 @@ public enum FerroHostRenderBackend : uint
     ProGpu = 7,
     ProGpuRust = 8,
     SoftwareHeadless = 9,
+    SkiaGraphite = 10,
 }
 
 public enum FerroHostWindowState : uint
@@ -250,6 +259,12 @@ public enum FerroHostEventKind : uint
     Destroyed = 17,
     Resumed = 18,
     Exiting = 19,
+    PointerCancel = 20,
+    Touch = 21,
+    PinchGesture = 22,
+    Suspended = 23,
+    MemoryWarning = 24,
+    ThemeChanged = 25,
 }
 
 public enum FerroHostImeKind : uint
@@ -307,6 +322,8 @@ public enum FerroHostSceneOp : byte
     DrawGradientGeometry = 0x3B,
     DrawStrokeGeometryExt = 0x3C,
     DrawRoundedRectExt = 0x3D,
+    DrawPositionedGlyphs = 0x5B,
+    DrawPolyline = 0x5C,
 
     PushClipRect = 0x40,
     PushClipGeometry = 0x41,
@@ -816,6 +833,11 @@ public unsafe struct FerroHostApi
     public delegate* unmanaged[Cdecl]<ulong, int> WindowBeginMoveDrag;
     public delegate* unmanaged[Cdecl]<ulong, byte*, uint, uint, ulong*, int> FontLoadBytes;
     public delegate* unmanaged[Cdecl]<ulong, ulong, float, ushort*, float*, float*, uint, float, float, ulong*, int> GlyphRunCreatePositioned;
+
+    // 62..64: Additive Fused Submit+Render, External Raw Surface & Batch Destroy
+    public delegate* unmanaged[Cdecl]<ulong, ulong, byte*, uint, double, FerroHostFrameStats*, int> CompositorSubmitAndRenderRing;
+    public delegate* unmanaged[Cdecl]<ulong, FerroHostRawHandles*, uint, uint, float, ulong*, int> TargetCreateForRawHandle;
+    public delegate* unmanaged[Cdecl]<ulong*, uint, int> DestroyBatch;
 }
 
 /// <summary>
@@ -861,6 +883,7 @@ public static unsafe class FerroHostLibraryLoader
     private static bool s_resolverRegistered;
     private static bool s_attemptedAutoLoad;
     private static nint s_libraryHandle;
+    private static bool s_ownsLibraryHandle;
     private static FerroHostApi* s_api;
     private static string? s_loadedPath;
     private static string? s_lastLoadError;
@@ -985,24 +1008,52 @@ public static unsafe class FerroHostLibraryLoader
             }
 
             // 3. Standard OS library search via NativeLibrary.TryLoad
-            if (NativeLibrary.TryLoad(
-                    FerroHostNative.LibraryName,
-                    typeof(FerroHostLibraryLoader).Assembly,
-                    DllImportSearchPath.ApplicationDirectory | DllImportSearchPath.SafeDirectories,
-                    out nint handle))
+            if (!OperatingSystem.IsBrowser())
             {
-                if (BindHandleLocked(handle, FerroHostNative.LibraryName, out string? bindErr))
+                try
                 {
-                    api = s_api;
-                    return true;
+                    if (NativeLibrary.TryLoad(
+                            FerroHostNative.LibraryName,
+                            typeof(FerroHostLibraryLoader).Assembly,
+                            DllImportSearchPath.ApplicationDirectory | DllImportSearchPath.SafeDirectories,
+                            out nint handle))
+                    {
+                        if (BindHandleLocked(handle, FerroHostNative.LibraryName, ownsHandle: true, out string? bindErr))
+                        {
+                            api = s_api;
+                            return true;
+                        }
+                        NativeLibrary.Free(handle);
+                        s_lastLoadError = bindErr;
+                        api = null;
+                        return false;
+                    }
                 }
-                NativeLibrary.Free(handle);
-                s_lastLoadError = bindErr;
-                api = null;
-                return false;
+                catch (PlatformNotSupportedException)
+                {
+                    // Static-linked or restricted targets (e.g., iOS/WASM) fall through below.
+                }
+
+                // 3b. Static-linked main program symbol table (iOS, MacCatalyst, NativeAOT static linking).
+                if (OperatingSystem.IsIOS() || OperatingSystem.IsMacCatalyst())
+                {
+                    try
+                    {
+                        nint mainHandle = NativeLibrary.GetMainProgramHandle();
+                        if (mainHandle != nint.Zero &&
+                            BindHandleLocked(mainHandle, "<main>", ownsHandle: false, out _))
+                        {
+                            api = s_api;
+                            return true;
+                        }
+                    }
+                    catch (PlatformNotSupportedException)
+                    {
+                    }
+                }
             }
 
-            // 4. Fallback to LibraryImport bootstrap (respects custom resolvers / static linkers)
+            // 4. Fallback to LibraryImport bootstrap (respects custom resolvers / static linkers / WASM emscripten)
             try
             {
                 FerroHostApi* p = FerroHostNative.GetApi(FerroHostConstants.AbiVersion);
@@ -1016,7 +1067,7 @@ public static unsafe class FerroHostLibraryLoader
                 }
                 s_lastLoadError = validateErr;
             }
-            catch (Exception ex) when (ex is DllNotFoundException or EntryPointNotFoundException or BadImageFormatException)
+            catch (Exception ex) when (ex is DllNotFoundException or EntryPointNotFoundException or BadImageFormatException or PlatformNotSupportedException)
             {
                 s_lastLoadError = ex.Message;
             }
@@ -1099,13 +1150,17 @@ public static unsafe class FerroHostLibraryLoader
         }
 
         s_resolverRegistered = true;
+        if (OperatingSystem.IsBrowser())
+        {
+            return;
+        }
         try
         {
             NativeLibrary.SetDllImportResolver(typeof(FerroHostNative).Assembly, ResolveDllImport);
         }
-        catch (InvalidOperationException)
+        catch (Exception ex) when (ex is InvalidOperationException or PlatformNotSupportedException)
         {
-            // A resolver was already registered for this assembly by the host.
+            // A resolver was already registered for this assembly by the host or unsupported on platform.
         }
     }
 
@@ -1146,7 +1201,7 @@ public static unsafe class FerroHostLibraryLoader
             return false;
         }
 
-        if (!BindHandleLocked(handle, path, out error))
+        if (!BindHandleLocked(handle, path, ownsHandle: true, out error))
         {
             NativeLibrary.Free(handle);
             return false;
@@ -1168,8 +1223,10 @@ public static unsafe class FerroHostLibraryLoader
             s_lastLoadError = null;
             s_attemptedAutoLoad = false;
             nint oldHandle = s_libraryHandle;
+            bool owned = s_ownsLibraryHandle;
             s_libraryHandle = nint.Zero;
-            if (oldHandle != nint.Zero)
+            s_ownsLibraryHandle = false;
+            if (oldHandle != nint.Zero && owned)
             {
                 NativeLibrary.Free(oldHandle);
             }
@@ -1178,13 +1235,21 @@ public static unsafe class FerroHostLibraryLoader
 
     /// <summary>
     /// Returns <see langword="true"/> when the loaded <see cref="FerroHostApi"/> table includes
+    /// the additive function slot at 1-based <paramref name="oneBasedSlotIndex"/>.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static bool HasSlot(FerroHostApi* api, int oneBasedSlotIndex)
+        => api != null && api->StructSize >= (uint)(8 + oneBasedSlotIndex * sizeof(nint));
+
+    /// <summary>
+    /// Returns <see langword="true"/> when the loaded <see cref="FerroHostApi"/> table includes
     /// the additive extension slots (slots 52..61) introduced in the full integration ABI.
     /// </summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal static bool HasExtendedSlots(FerroHostApi* api)
-        => api != null && api->StructSize >= (uint)sizeof(FerroHostApi);
+        => HasSlot(api, 61);
 
-    private static bool BindHandleLocked(nint handle, string sourcePath, out string? error)
+    private static bool BindHandleLocked(nint handle, string sourcePath, bool ownsHandle, out string? error)
     {
         if (!NativeLibrary.TryGetExport(handle, "ferro_host_get_api", out nint exportPtr))
         {
@@ -1200,11 +1265,13 @@ public static unsafe class FerroHostLibraryLoader
         }
 
         nint previousHandle = s_libraryHandle;
+        bool previousOwned = s_ownsLibraryHandle;
         s_libraryHandle = handle;
+        s_ownsLibraryHandle = ownsHandle;
         s_api = table;
         s_loadedPath = sourcePath;
         s_lastLoadError = null;
-        if (previousHandle != nint.Zero && previousHandle != handle)
+        if (previousHandle != nint.Zero && previousOwned && previousHandle != handle)
         {
             NativeLibrary.Free(previousHandle);
         }
@@ -1253,7 +1320,7 @@ public static unsafe class FerroHostLibraryLoader
             ? $"linux-musl-{GetArchToken()}"
             : null;
 
-        if (muslRid != null)
+        if (muslRid is not null)
         {
             return
             [
@@ -1281,7 +1348,7 @@ public static unsafe class FerroHostLibraryLoader
         {
             return "ferroui_host_capi.dll";
         }
-        if (OperatingSystem.IsMacOS())
+        if (OperatingSystem.IsMacOS() || OperatingSystem.IsIOS() || OperatingSystem.IsMacCatalyst())
         {
             return "libferroui_host_capi.dylib";
         }
@@ -1294,6 +1361,7 @@ public static unsafe class FerroHostLibraryLoader
         Architecture.Arm64 => "arm64",
         Architecture.X86 => "x86",
         Architecture.Arm => "arm",
+        Architecture.Wasm => "wasm",
         _ => "x64",
     };
 
@@ -1303,7 +1371,15 @@ public static unsafe class FerroHostLibraryLoader
             ? "win"
             : OperatingSystem.IsMacOS()
                 ? "osx"
-                : "linux";
+                : OperatingSystem.IsAndroid()
+                    ? "android"
+                    : OperatingSystem.IsIOS()
+                        ? "ios"
+                        : OperatingSystem.IsMacCatalyst()
+                            ? "maccatalyst"
+                            : OperatingSystem.IsBrowser()
+                                ? "browser"
+                                : "linux";
 
         return $"{os}-{GetArchToken()}";
     }
