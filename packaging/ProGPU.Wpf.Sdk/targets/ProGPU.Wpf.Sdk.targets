@@ -578,13 +578,13 @@
     -->
     <ItemGroup>
       <_ProGpuWpfManagedTransportDependencyRuntimeAsset
-        Include="$(_ProGpuWpfManagedTransportRuntimeRoot)*.dll" />
-      <!-- Only exclude portable lib/PresentationCore.dll when a Windows RID provides the
-           win-x86/win-x64/win-arm64 PresentationCore.dll asset; non-Windows, Android, iOS,
-           and Browser WASM targets require the portable lib/PresentationCore.dll. -->
+        Include="$(_ProGpuWpfManagedTransportRuntimeRoot)*.dll"
+        Exclude="$(_ProGpuWpfManagedTransportRuntimeRoot)PresentationCore.dll" />
+      <!-- Non-Windows, Android, iOS, and Browser WASM targets do not have a win-x86/win-x64/win-arm64
+           RID-specific PresentationCore.dll asset and require the portable lib/PresentationCore.dll. -->
       <_ProGpuWpfManagedTransportDependencyRuntimeAsset
-        Remove="$(_ProGpuWpfManagedTransportRuntimeRoot)PresentationCore.dll"
-        Condition="'$(RuntimeIdentifier)' != '' And $([System.String]::Copy('$(RuntimeIdentifier)').StartsWith('win'))" />
+        Include="$(_ProGpuWpfManagedTransportRuntimeRoot)PresentationCore.dll"
+        Condition="'$(RuntimeIdentifier)' == '' Or !$([System.String]::Copy('$(RuntimeIdentifier)').StartsWith('win'))" />
       <_ProGpuWpfManagedTransportDependencyRuntimeAsset
         Remove="$(_ProGpuWpfManagedTransportRuntimeRoot)PresentationFramework.Aero.dll;$(_ProGpuWpfManagedTransportRuntimeRoot)PresentationFramework.AeroLite.dll;$(_ProGpuWpfManagedTransportRuntimeRoot)PresentationFramework.Classic.dll;$(_ProGpuWpfManagedTransportRuntimeRoot)PresentationFramework.Luna.dll;$(_ProGpuWpfManagedTransportRuntimeRoot)PresentationFramework.Royale.dll"
         Condition="'$(LibreWpfThemes)' == 'Fluent'" />
