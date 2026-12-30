@@ -1,0 +1,22 @@
+<Project>
+  <PropertyGroup>
+    <TargetFramework Condition="'$(TargetFramework)' == ''">net10.0-browser</TargetFramework>
+    <RuntimeIdentifier Condition="'$(RuntimeIdentifier)' == ''">browser-wasm</RuntimeIdentifier>
+    <OutputType Condition="'$(OutputType)' == ''">Exe</OutputType>
+    <LibreWpfBackend>FerroUI</LibreWpfBackend>
+    <LibreWpfWindowBackend Condition="'$(LibreWpfWindowBackend)' == ''">Browser</LibreWpfWindowBackend>
+    <LibreWpfRenderBackend Condition="'$(LibreWpfRenderBackend)' == ''">VelloCpu</LibreWpfRenderBackend>
+    <LibreWpfThemes Condition="'$(LibreWpfThemes)' == ''">Fluent</LibreWpfThemes>
+    <ProGpuWpfUseCurrentRuntimeIdentifier>false</ProGpuWpfUseCurrentRuntimeIdentifier>
+    <ProGpuWpfEnableWin32CompatShim>false</ProGpuWpfEnableWin32CompatShim>
+    <WasmBuildNative Condition="'$(WasmBuildNative)' == ''">true</WasmBuildNative>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <_LibreWpfSkipWindowsDesktopSdk>true</_LibreWpfSkipWindowsDesktopSdk>
+  </PropertyGroup>
+
+  <Import Sdk="Microsoft.NET.Sdk.WebAssembly" Project="Sdk.props" />
+  <Import Project="$(MSBuildThisFileDirectory)..\..\ProGPU.Wpf.Sdk\Sdk\Sdk.props"
+          Condition="Exists('$(MSBuildThisFileDirectory)..\..\ProGPU.Wpf.Sdk\Sdk\Sdk.props')" />
+  <Import Sdk="ProGPU.Wpf.Sdk" Project="Sdk.props"
+          Condition="!Exists('$(MSBuildThisFileDirectory)..\..\ProGPU.Wpf.Sdk\Sdk\Sdk.props')" />
+</Project>

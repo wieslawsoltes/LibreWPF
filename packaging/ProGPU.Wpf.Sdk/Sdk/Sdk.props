@@ -36,12 +36,14 @@
     <LibreWpfWindowBackend Condition="'$(LibreWpfWindowBackend)' == ''">Auto</LibreWpfWindowBackend>
     <LibreWpfRenderBackend Condition="'$(LibreWpfRenderBackend)' == ''">Auto</LibreWpfRenderBackend>
     <LibreWpfFerroUiPackageVersion Condition="'$(LibreWpfFerroUiPackageVersion)' == ''">$(ProGpuWpfSdkVersion)</LibreWpfFerroUiPackageVersion>
+    <LibreWpfAutoReferenceFerroUiRuntime Condition="'$(LibreWpfAutoReferenceFerroUiRuntime)' == ''">true</LibreWpfAutoReferenceFerroUiRuntime>
   </PropertyGroup>
 
-  <Import Sdk="Microsoft.NET.Sdk.WindowsDesktop" Project="Sdk.props" />
+  <Import Sdk="Microsoft.NET.Sdk.WindowsDesktop" Project="Sdk.props"
+          Condition="'$(UsingMicrosoftNETSdk)' != 'true' And '$(_LibreWpfSkipWindowsDesktopSdk)' != 'true'" />
 
   <PropertyGroup>
-    <!-- Another SDK (for example Web) can import .NET targets before this SDK's
+    <!-- Another SDK (for example Web or WebAssembly) can import .NET targets before this SDK's
          targets. Apply portable desktop policy at that first import, after the
          project's own properties, while retaining any existing SDK hooks. -->
     <BeforeMicrosoftNETSdkTargets>$(BeforeMicrosoftNETSdkTargets);$(MSBuildThisFileDirectory)..\targets\ProGPU.Wpf.Sdk.BeforeNETSdk.targets</BeforeMicrosoftNETSdkTargets>
@@ -49,6 +51,8 @@
          them on the same cache as RestorePackagesPath so portable font and
          notice assets are not silently omitted by package-mode consumers. -->
     <NuGetPackageRoot Condition="'$(RestorePackagesPath)' != ''">$([MSBuild]::EnsureTrailingSlash('$(RestorePackagesPath)'))</NuGetPackageRoot>
+    <_LibreWpfEarlyMobileOrBrowser Condition="'$(_LibreWpfSkipWindowsDesktopSdk)' == 'true' Or '$(RuntimeIdentifier)' == 'browser-wasm' Or $(TargetFramework.EndsWith('-android')) Or $(TargetFramework.EndsWith('-ios')) Or $(TargetFramework.EndsWith('-maccatalyst')) Or $(TargetFramework.EndsWith('-browser'))">true</_LibreWpfEarlyMobileOrBrowser>
+    <ProGpuWpfUseCurrentRuntimeIdentifier Condition="'$(_LibreWpfEarlyMobileOrBrowser)' == 'true'">false</ProGpuWpfUseCurrentRuntimeIdentifier>
     <RuntimeIdentifier Condition="'$(ProGpuWpfUseCurrentRuntimeIdentifier)' == 'true' And '$(RuntimeIdentifier)' == '' And '$(NETCoreSdkRuntimeIdentifier)' != ''">$(NETCoreSdkRuntimeIdentifier)</RuntimeIdentifier>
     <AppendRuntimeIdentifierToOutputPath Condition="'$(ProGpuWpfUseCurrentRuntimeIdentifier)' == 'true' And '$(AppendRuntimeIdentifierToOutputPath)' == ''">false</AppendRuntimeIdentifierToOutputPath>
   </PropertyGroup>

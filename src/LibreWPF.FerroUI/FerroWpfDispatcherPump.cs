@@ -41,6 +41,18 @@ public sealed class FerroWpfDispatcherPump : ILibreWpfDispatcherPump
 
     public event Action? Exiting;
 
+    public event Action<ulong, float, float, float, float, bool>? InsetsChanged;
+
+    public event Action<ulong, bool, float, float, float, float>? InputPaneChanged;
+
+    public event Action<ulong, uint, float, float, float, int>? BackRequested;
+
+    public event Action<ulong, int, int>? AsyncResultReceived;
+
+    public event Action<ulong, uint, uint, float, float, uint, string?>? DragDropReceived;
+
+    public event Action<bool, bool>? ThemeChanged;
+
     internal void RegisterWindow(ulong windowHandle, FerroWpfWindowHost host)
     {
         ArgumentNullException.ThrowIfNull(host);
@@ -171,6 +183,26 @@ public sealed class FerroWpfDispatcherPump : ILibreWpfDispatcherPump
         _eventLoop.PostUserEvent(tag, payload);
     }
 
+    public void InjectEvents(ReadOnlySpan<FerroHostEventRecord> records)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        if (records.IsEmpty)
+        {
+            return;
+        }
+
+        if (_eventLoop is not null && !_eventLoop.IsDisposed)
+        {
+            _eventLoop.InjectEvents(records);
+            return;
+        }
+
+        for (int i = 0; i < records.Length; i++)
+        {
+            DispatchRecord(in records[i]);
+        }
+    }
+
     private void PumpOnceNonBlocking()
     {
         if (_disposed)
@@ -209,6 +241,38 @@ public sealed class FerroWpfDispatcherPump : ILibreWpfDispatcherPump
 
             case FerroHostEventKind.Exiting:
                 Exiting?.Invoke();
+                return;
+
+            case FerroHostEventKind.InsetsChanged:
+                FerroEventReader.UnpackInsetsChanged(in record, out float il, out float it, out float ir, out float ib, out bool iedge);
+                InsetsChanged?.Invoke(record.Window, il, it, ir, ib, iedge);
+                return;
+
+            case FerroHostEventKind.InputPaneChanged:
+                FerroEventReader.UnpackInputPaneChanged(in record, out bool open, out float px, out float py, out float pw, out float ph);
+                InputPaneChanged?.Invoke(record.Window, open, px, py, pw, ph);
+                return;
+
+            case FerroHostEventKind.BackRequested:
+                FerroEventReader.UnpackBackRequested(in record, out uint bPhase, out float bProg, out float bx, out float by, out int bEdge);
+                BackRequested?.Invoke(record.Window, bPhase, bProg, bx, by, bEdge);
+                return;
+
+            case FerroHostEventKind.AsyncResult:
+                FerroEventReader.UnpackAsyncResult(in record, out ulong reqId, out int status, out int byteLen);
+                AsyncResultReceived?.Invoke(reqId, status, byteLen);
+                return;
+
+            case FerroHostEventKind.DragDrop:
+                FerroEventReader.UnpackDragDrop(in record, out uint ddKind, out uint ddEff, out float ddx, out float ddy, out uint ddMods);
+                string? ddText = record.TextLen > 0u ? FerroEventReader.DecodeInlineString(in record) : null;
+                DragDropReceived?.Invoke(record.Window, ddKind, ddEff, ddx, ddy, ddMods, ddText);
+                return;
+
+            case FerroHostEventKind.ThemeChanged:
+                bool isDark = FerroEventReader.UnpackThemeIsDark(in record);
+                bool isHc = (record.Flags & 2u) != 0u;
+                ThemeChanged?.Invoke(isDark, isHc);
                 return;
 
             case FerroHostEventKind.None:

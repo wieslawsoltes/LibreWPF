@@ -1,0 +1,37 @@
+<Project>
+  <PropertyGroup>
+    <LibreWpfBackend>FerroUI</LibreWpfBackend>
+    <LibreWpfWindowBackend>Android</LibreWpfWindowBackend>
+    <LibreWpfRenderBackend Condition="'$(LibreWpfRenderBackend)' == ''">VelloCpu</LibreWpfRenderBackend>
+    <LibreWpfThemes>Fluent</LibreWpfThemes>
+    <LibreWpfFerroUiProjectPath>$(MSBuildThisFileDirectory)..\..\..\src\LibreWPF.FerroUI\LibreWPF.FerroUI.csproj</LibreWpfFerroUiProjectPath>
+    <ProGpuWpfManagedPackageVersion Condition="'$(ProGpuWpfManagedPackageVersion)' == ''">0.1.0-preview.74</ProGpuWpfManagedPackageVersion>
+  </PropertyGroup>
+
+  <Import Project="..\..\..\packaging\ProGPU.Wpf.Sdk\Sdk\Sdk.props" />
+
+  <PropertyGroup>
+    <TargetFramework>net10.0-android</TargetFramework>
+    <SupportedOSPlatformVersion>26.0</SupportedOSPlatformVersion>
+    <OutputType>Exe</OutputType>
+    <ApplicationId>dev.librewpf.cranpose.ferroui</ApplicationId>
+    <ApplicationVersion>1</ApplicationVersion>
+    <ApplicationDisplayVersion>1.0</ApplicationDisplayVersion>
+    <RuntimeIdentifiers>android-arm64</RuntimeIdentifiers>
+    <UseWPF>true</UseWPF>
+    <AssemblyName>PerfLibreWpfFerroUI.Android</AssemblyName>
+    <RootNamespace>PerfWpf</RootNamespace>
+    <DefineConstants>$(DefineConstants);LIBREWPF;LIBREWPF_BACKEND_FERROUI;LIBREWPF_ANDROID</DefineConstants>
+    <NuGetAudit>false</NuGetAudit>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Compile Include="..\Shared\*.cs" Link="Shared\%(Filename)%(Extension)" />
+    <Compile Include="..\PerfWpf\*.cs" Link="PerfWpf\%(Filename)%(Extension)" />
+    <EmbeddedResource Include="..\Assets\fonts\*.ttf" LogicalName="fonts.%(Filename)%(Extension)" />
+    <EmbeddedResource Include="..\Assets\chat-assets\spin.gif" LogicalName="chat-assets.spin.gif" />
+    <EmbeddedResource Include="..\Assets\chat-assets\progress.svg" LogicalName="chat-assets.progress.svg" />
+  </ItemGroup>
+
+  <Import Project="..\..\..\packaging\ProGPU.Wpf.Sdk\Sdk\Sdk.targets" />
+</Project>

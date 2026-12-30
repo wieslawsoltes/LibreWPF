@@ -14,7 +14,7 @@ public sealed class BenchMetrics
 {
     private readonly long _processStartTimestamp = Stopwatch.GetTimestamp();
     private readonly List<double> _frameIntervalsMs = new(2048);
-    private readonly Process _process = Process.GetCurrentProcess();
+    private readonly Process? _process = OperatingSystem.IsBrowser() ? null : Process.GetCurrentProcess();
     private long _measureStartTimestamp;
     private long _lastFrameTimestamp;
     private TimeSpan _measureStartCpu;
@@ -78,8 +78,18 @@ public sealed class BenchMetrics
             _firstFrameSeconds = Stopwatch.GetElapsedTime(_processStartTimestamp, now).TotalSeconds;
             _measureStartTimestamp = now;
             _lastFrameTimestamp = now;
-            _process.Refresh();
-            _measureStartCpu = _process.TotalProcessorTime;
+            if (_process is not null)
+            {
+                try
+                {
+                    _process.Refresh();
+                    _measureStartCpu = _process.TotalProcessorTime;
+                }
+                catch
+                {
+                    _measureStartCpu = TimeSpan.Zero;
+                }
+            }
             _measureStartAlloc = GC.GetTotalAllocatedBytes(precise: false);
             log("PERF first_frame");
             return false;
@@ -112,10 +122,23 @@ public sealed class BenchMetrics
 
     private void EmitSummary(double elapsedS, Action<string> log)
     {
-        _process.Refresh();
-        double cpuMs = (_process.TotalProcessorTime - _measureStartCpu).TotalMilliseconds;
+        double cpuMs = 0;
+        double ramMb = 0;
+        if (_process is not null)
+        {
+            try
+            {
+                _process.Refresh();
+                cpuMs = (_process.TotalProcessorTime - _measureStartCpu).TotalMilliseconds;
+                ramMb = _process.WorkingSet64 / (1024.0 * 1024.0);
+            }
+            catch
+            {
+                cpuMs = 0;
+                ramMb = 0;
+            }
+        }
         long allocBytes = Math.Max(0, GC.GetTotalAllocatedBytes(precise: false) - _measureStartAlloc);
-        double ramMb = _process.WorkingSet64 / (1024.0 * 1024.0);
         double gcHeapMb = GC.GetTotalMemory(false) / (1024.0 * 1024.0);
         double fps = _measuredFrames / Math.Max(elapsedS, 1e-6);
         double cpuPerFrameMs = _measuredFrames > 0 ? cpuMs / _measuredFrames : 0;

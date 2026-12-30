@@ -214,6 +214,9 @@ public sealed class FerroWpfPortableServices : IDisposable
 public sealed class FerroDisplayMetricsSource : IPortableDisplayMetricsSource
 {
     private readonly FerroWpfBackendProvider _provider;
+    private double _fallbackWidth = 1280.0;
+    private double _fallbackHeight = 720.0;
+    private double _fallbackScale = 1.0;
 
     internal FerroDisplayMetricsSource(FerroWpfBackendProvider provider)
     {
@@ -226,24 +229,43 @@ public sealed class FerroDisplayMetricsSource : IPortableDisplayMetricsSource
 
     public void NotifyChanged() => DisplayMetricsChanged?.Invoke(this, EventArgs.Empty);
 
+    public void UpdateViewport(double widthDip, double heightDip, double scale)
+    {
+        if (widthDip > 0) _fallbackWidth = widthDip;
+        if (heightDip > 0) _fallbackHeight = heightDip;
+        if (double.IsFinite(scale) && scale is > 0.0 and <= 8.0) _fallbackScale = scale;
+        NotifyChanged();
+    }
+
     public bool TryGetDisplayMetrics(out PortableDisplayMetrics metrics)
     {
         metrics = default;
         FerroEventLoop? loop = _provider.TryGetOrCreateEventLoop();
-        if (loop is null || loop.IsDisposed)
+        if (loop is not null && !loop.IsDisposed)
         {
-            return false;
+            try
+            {
+                FerroHostScreenInfo[] screens = loop.EnumerateScreens();
+                if (TryComputeDisplayMetrics(screens, out metrics))
+                {
+                    return true;
+                }
+            }
+            catch (FerroHostException)
+            {
+            }
         }
 
-        try
+        if (OperatingSystem.IsBrowser() || OperatingSystem.IsAndroid() || OperatingSystem.IsIOS())
         {
-            FerroHostScreenInfo[] screens = loop.EnumerateScreens();
-            return TryComputeDisplayMetrics(screens, out metrics);
+            double w = _fallbackWidth;
+            double h = _fallbackHeight;
+            var rect = new PortableRect(0, 0, w, h);
+            metrics = new PortableDisplayMetrics(rect, rect, rect);
+            return true;
         }
-        catch (FerroHostException)
-        {
-            return false;
-        }
+
+        return false;
     }
 
     /// <summary>
@@ -446,6 +468,39 @@ public sealed class FerroGeometryOperationsService : IPortableGeometryOperations
     {
         ArgumentNullException.ThrowIfNull(first);
         ArgumentNullException.ThrowIfNull(second);
+
+        // Exact O(1) fast path for axis-aligned rectangles — consistent across all FerroUI render backends
+        // (including Vello backends whose CombinedGeometryImpl reports lazy bounding envelopes).
+        double flatTol = double.IsFinite(tolerance) && tolerance > 1e-4 ? tolerance : 0.25;
+        List<PortablePathFigure> figsA = FlattenOperandToPolygons(first, PortableMatrix3x2.Identity, flatTol);
+        List<PortablePathFigure> figsB = FlattenOperandToPolygons(second, PortableMatrix3x2.Identity, flatTol);
+        if (TryExtractSingleAxisAlignedRect(figsA, out PortableRect ra) &&
+            TryExtractSingleAxisAlignedRect(figsB, out PortableRect rb))
+        {
+            if (ra.IsEmpty || rb.IsEmpty || IntersectRects(ra, rb).IsEmpty)
+            {
+                return PortableGeometryRelation.Disjoint;
+            }
+
+            bool aInsideB = ra.X >= rb.X && ra.Y >= rb.Y &&
+                            ra.X + ra.Width <= rb.X + rb.Width &&
+                            ra.Y + ra.Height <= rb.Y + rb.Height;
+            if (aInsideB)
+            {
+                return PortableGeometryRelation.IsContained;
+            }
+
+            bool bInsideA = rb.X >= ra.X && rb.Y >= ra.Y &&
+                            rb.X + rb.Width <= ra.X + ra.Width &&
+                            rb.Y + rb.Height <= ra.Y + ra.Height;
+            if (bInsideA)
+            {
+                return PortableGeometryRelation.Contains;
+            }
+
+            return PortableGeometryRelation.Overlap;
+        }
+
         FerroRenderer? renderer = _provider.TryGetOrCreateRenderer();
         if (renderer is not null && !renderer.IsDisposed)
         {
@@ -1918,110 +1973,166 @@ public sealed class FerroWindowActivationBridge : IDisposable
         host.PresentationSource?.DispatchHwndSourceHook(WmShowWindow, IntPtr.Zero, IntPtr.Zero, out _, out _);
     }
 
+    public FerroWpfWindowHost? PrimaryHost
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return _orderedHosts.Count > 0 ? _orderedHosts[0] : null;
+            }
+        }
+    }
+
+    public bool IsExternalPumped { get; set; } =
+        OperatingSystem.IsBrowser() || OperatingSystem.IsAndroid() || OperatingSystem.IsIOS();
+
+    private readonly Stopwatch _stepClock = Stopwatch.StartNew();
+    private int _stepLastIdleFlushTick = Environment.TickCount - 100;
+
+    /// <summary>
+    /// Executes one non-blocking frame turn (OS/injected event pump, dispatcher timers &amp; render flush,
+    /// retained visual-tree sync, compositor submit &amp; render, and popup rendering).
+    /// Driven by Android Choreographer, iOS CADisplayLink, or Browser <c>requestAnimationFrame</c>.
+    /// </summary>
+    public bool StepFrame(double? timestampSeconds = null)
+    {
+        FerroWpfWindowHost? primaryHost = PrimaryHost;
+        if (primaryHost is null || primaryHost.IsDisposed)
+        {
+            return false;
+        }
+
+        return StepHostOnce(primaryHost, timestampSeconds ?? _stepClock.Elapsed.TotalSeconds, allowBlockingWait: false);
+    }
+
     private void RunHostLoop(FerroWpfWindowHost primaryHost, Func<bool>? continueRunning)
     {
+        if (IsExternalPumped)
+        {
+            _ = StepHostOnce(primaryHost, _stepClock.Elapsed.TotalSeconds, allowBlockingWait: false);
+            return;
+        }
+
         var stopwatch = Stopwatch.StartNew();
-        int lastIdleFlushTick = Environment.TickCount - 100;
         while (!primaryHost.IsDisposed && (continueRunning is null || continueRunning()))
         {
-            bool hasActivationService = PortableWpfServiceRegistry.TryGetWindowActivationService(
-                PortableWpfServiceKey.PresentationFramework,
-                out IPortableWindowActivationServiceRegistrar activationService);
-
-            if (hasActivationService &&
-                primaryHost.SourceWindow is not null &&
-                activationService.TryIsWindowDisposed(primaryHost.SourceWindow, out bool primaryDisposed) &&
-                primaryDisposed)
-            {
-                primaryHost.Close();
-                break;
-            }
-
-            bool anyDirty = HasAnyDirtyHost() || _popupService.HasAnyDirtyVisiblePopup() || Volatile.Read(ref _idleWorkPending) != 0;
-            uint timeoutMs = anyDirty ? 0u : 8u;
-            _ = primaryHost.DoEvents(timeoutMs);
-
-            if (primaryHost.IsDisposed || (continueRunning is not null && !continueRunning()))
+            if (!StepHostOnce(primaryHost, stopwatch.Elapsed.TotalSeconds, allowBlockingWait: true))
             {
                 break;
             }
 
-            long tLoop0 = s_tracePerf ? Stopwatch.GetTimestamp() : 0;
-            if (hasActivationService)
-            {
-                FerroWpfWindowHost[] activeHosts = SnapshotHosts();
-                int tickCount = Environment.TickCount;
-                for (int i = 0; i < activeHosts.Length; i++)
-                {
-                    FerroWpfWindowHost h = activeHosts[i];
-                    if (h.IsDisposed || h.SourceWindow is null) continue;
-                    activationService.TryPromoteDispatcherTimers(h.SourceWindow, tickCount);
-                }
-
-                if (primaryHost.SourceWindow is not null)
-                {
-                    TryFlushDispatcherSafe(activationService, primaryHost.SourceWindow, "Input", null);
-                    TryFlushDispatcherSafe(activationService, primaryHost.SourceWindow, "Render", null);
-                    TryFlushDispatcherSafe(activationService, primaryHost.SourceWindow, "Background", BackgroundFlushTimeout);
-                    int nowIdleTick = Environment.TickCount;
-                    if (Interlocked.Exchange(ref _idleWorkPending, 0) != 0 ||
-                        !anyDirty ||
-                        unchecked(nowIdleTick - lastIdleFlushTick) >= 16)
-                    {
-                        lastIdleFlushTick = nowIdleTick;
-                        TryFlushDispatcherSafe(activationService, primaryHost.SourceWindow, "ApplicationIdle", IdleFlushTimeout);
-                    }
-
-                    if (activationService.TryIsWindowDisposed(primaryHost.SourceWindow, out bool postFlushDisposed) &&
-                        postFlushDisposed)
-                    {
-                        primaryHost.Close();
-                        break;
-                    }
-                }
-            }
-            long tLoop1 = s_tracePerf ? Stopwatch.GetTimestamp() : 0;
-
-            if (primaryHost.IsDisposed || (continueRunning is not null && !continueRunning()))
+            if (continueRunning is not null && !continueRunning())
             {
                 break;
             }
-
-            double nowSec = stopwatch.Elapsed.TotalSeconds;
-            bool tracePerf = s_tracePerf;
-            FerroWpfWindowHost[] hostsToRender = SnapshotHosts();
-            for (int i = 0; i < hostsToRender.Length; i++)
-            {
-                FerroWpfWindowHost h = hostsToRender[i];
-                if (h.IsDisposed || !h.IsVisible)
-                {
-                    continue;
-                }
-
-                if (h.ConsumeRenderDirty() && h.FerroCompositionTarget is { HasNativeTarget: true } target)
-                {
-                    long t0 = tracePerf ? Stopwatch.GetTimestamp() : 0;
-                    if (h.RootVisual is { } rv)
-                    {
-                        target.SyncVisualTree(rv);
-                    }
-                    uint pendingCmds = target.PendingCommandCount;
-                    long t1 = tracePerf ? Stopwatch.GetTimestamp() : 0;
-                    LibreWpfFrameStats stats = target.SubmitAndRender(nowSec);
-                    long t2 = tracePerf ? Stopwatch.GetTimestamp() : 0;
-                    if (tracePerf)
-                    {
-                        double flushMs = (tLoop1 - tLoop0) * 1000.0 / Stopwatch.Frequency;
-                        double syncMs = (t1 - t0) * 1000.0 / Stopwatch.Frequency;
-                        double renMs = (t2 - t1) * 1000.0 / Stopwatch.Frequency;
-                        Console.WriteLine($"[FERRO_PERF] visuals={target.VisualTreeWalker.RetainedVisualCount} cmds={pendingCmds} flush={flushMs:F2}ms sync={syncMs:F2}ms ren={renMs:F2}ms rustUs={stats.FrameTimeUs} rendered={stats.VisualsRendered} culled={stats.VisualsCulled} dirty={stats.DirtyRectCount} full={stats.FullRedraw}");
-                    }
-                    h.MarkFramePresented();
-                }
-            }
-
-            _popupService.RenderDirtyPopups(nowSec);
         }
+    }
+
+    private bool StepHostOnce(FerroWpfWindowHost primaryHost, double nowSec, bool allowBlockingWait)
+    {
+        if (primaryHost.IsDisposed)
+        {
+            return false;
+        }
+
+        bool hasActivationService = PortableWpfServiceRegistry.TryGetWindowActivationService(
+            PortableWpfServiceKey.PresentationFramework,
+            out IPortableWindowActivationServiceRegistrar activationService);
+
+        if (hasActivationService &&
+            primaryHost.SourceWindow is not null &&
+            activationService.TryIsWindowDisposed(primaryHost.SourceWindow, out bool primaryDisposed) &&
+            primaryDisposed)
+        {
+            primaryHost.Close();
+            return false;
+        }
+
+        bool anyDirty = HasAnyDirtyHost() || _popupService.HasAnyDirtyVisiblePopup() || Volatile.Read(ref _idleWorkPending) != 0;
+        uint timeoutMs = (!allowBlockingWait || anyDirty) ? 0u : 8u;
+        _ = primaryHost.DoEvents(timeoutMs);
+
+        if (primaryHost.IsDisposed)
+        {
+            return false;
+        }
+
+        long tLoop0 = s_tracePerf ? Stopwatch.GetTimestamp() : 0;
+        if (hasActivationService)
+        {
+            FerroWpfWindowHost[] activeHosts = SnapshotHosts();
+            int tickCount = Environment.TickCount;
+            for (int i = 0; i < activeHosts.Length; i++)
+            {
+                FerroWpfWindowHost h = activeHosts[i];
+                if (h.IsDisposed || h.SourceWindow is null) continue;
+                activationService.TryPromoteDispatcherTimers(h.SourceWindow, tickCount);
+            }
+
+            if (primaryHost.SourceWindow is not null)
+            {
+                TryFlushDispatcherSafe(activationService, primaryHost.SourceWindow, "Input", null);
+                TryFlushDispatcherSafe(activationService, primaryHost.SourceWindow, "Render", null);
+                TryFlushDispatcherSafe(activationService, primaryHost.SourceWindow, "Background", BackgroundFlushTimeout);
+                int nowIdleTick = Environment.TickCount;
+                if (Interlocked.Exchange(ref _idleWorkPending, 0) != 0 ||
+                    !anyDirty ||
+                    unchecked(nowIdleTick - _stepLastIdleFlushTick) >= 16)
+                {
+                    _stepLastIdleFlushTick = nowIdleTick;
+                    TryFlushDispatcherSafe(activationService, primaryHost.SourceWindow, "ApplicationIdle", IdleFlushTimeout);
+                }
+
+                if (activationService.TryIsWindowDisposed(primaryHost.SourceWindow, out bool postFlushDisposed) &&
+                    postFlushDisposed)
+                {
+                    primaryHost.Close();
+                    return false;
+                }
+            }
+        }
+        long tLoop1 = s_tracePerf ? Stopwatch.GetTimestamp() : 0;
+
+        if (primaryHost.IsDisposed)
+        {
+            return false;
+        }
+
+        bool tracePerf = s_tracePerf;
+        FerroWpfWindowHost[] hostsToRender = SnapshotHosts();
+        for (int i = 0; i < hostsToRender.Length; i++)
+        {
+            FerroWpfWindowHost h = hostsToRender[i];
+            if (h.IsDisposed || !h.IsVisible)
+            {
+                continue;
+            }
+
+            if (h.ConsumeRenderDirty() && h.FerroCompositionTarget is { HasNativeTarget: true } target)
+            {
+                long t0 = tracePerf ? Stopwatch.GetTimestamp() : 0;
+                if (h.RootVisual is { } rv)
+                {
+                    target.SyncVisualTree(rv);
+                }
+                uint pendingCmds = target.PendingCommandCount;
+                long t1 = tracePerf ? Stopwatch.GetTimestamp() : 0;
+                LibreWpfFrameStats stats = target.SubmitAndRender(nowSec);
+                long t2 = tracePerf ? Stopwatch.GetTimestamp() : 0;
+                if (tracePerf)
+                {
+                    double flushMs = (tLoop1 - tLoop0) * 1000.0 / Stopwatch.Frequency;
+                    double syncMs = (t1 - t0) * 1000.0 / Stopwatch.Frequency;
+                    double renMs = (t2 - t1) * 1000.0 / Stopwatch.Frequency;
+                    Console.WriteLine($"[FERRO_PERF] visuals={target.VisualTreeWalker.RetainedVisualCount} cmds={pendingCmds} flush={flushMs:F2}ms sync={syncMs:F2}ms ren={renMs:F2}ms rustUs={stats.FrameTimeUs} rendered={stats.VisualsRendered} culled={stats.VisualsCulled} dirty={stats.DirtyRectCount} full={stats.FullRedraw}");
+                }
+                h.MarkFramePresented();
+            }
+        }
+
+        _popupService.RenderDirtyPopups(nowSec);
+        return true;
     }
 
     private bool HasAnyDirtyHost()

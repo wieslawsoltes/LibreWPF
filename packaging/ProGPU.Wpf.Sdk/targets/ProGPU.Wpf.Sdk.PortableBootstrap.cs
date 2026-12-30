@@ -7,8 +7,12 @@ internal static class ProGpuWpfSdkPortableBootstrap
     {
         // An executable can also be a project reference of a server or test
         // host. Only the actual entry assembly owns automatic desktop startup.
-        // This identity query does not inspect or invoke application members.
-        if (global::System.Reflection.Assembly.GetEntryAssembly() != typeof(ProGpuWpfSdkPortableBootstrap).Assembly)
+        // On Android/iOS, Mono/NativeAOT reports GetEntryAssembly() == null for
+        // the app assembly; allow initialization when entry is null on mobile.
+        var entryAssembly = global::System.Reflection.Assembly.GetEntryAssembly();
+        if (entryAssembly is not null && entryAssembly != typeof(ProGpuWpfSdkPortableBootstrap).Assembly)
+            return;
+        if (entryAssembly is null && !global::System.OperatingSystem.IsAndroid() && !global::System.OperatingSystem.IsIOS() && !global::System.OperatingSystem.IsBrowser())
             return;
 
 #if LIBREWPF_BACKEND_FERROUI && PROGPU_WPF_BOOTSTRAP_WPF

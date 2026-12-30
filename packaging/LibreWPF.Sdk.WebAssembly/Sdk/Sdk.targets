@@ -1,0 +1,7 @@
+<Project>
+  <Import Sdk="Microsoft.NET.Sdk.WebAssembly" Project="Sdk.targets" />
+  <Import Project="$(MSBuildThisFileDirectory)..\..\ProGPU.Wpf.Sdk\Sdk\Sdk.targets"
+          Condition="Exists('$(MSBuildThisFileDirectory)..\..\ProGPU.Wpf.Sdk\Sdk\Sdk.targets')" />
+  <Import Sdk="ProGPU.Wpf.Sdk" Project="Sdk.targets"
+          Condition="!Exists('$(MSBuildThisFileDirectory)..\..\ProGPU.Wpf.Sdk\Sdk\Sdk.targets')" />
+</Project>

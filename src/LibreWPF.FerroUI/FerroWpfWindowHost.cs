@@ -1231,6 +1231,87 @@ public sealed class FerroWpfWindowHost : ILibreWpfWindowHost
         _ => FerroHostWindowState.Normal,
     };
 
+    public void AttachExternalSurface(
+        in FerroHostRawHandles rawHandles,
+        uint physicalWidth,
+        uint physicalHeight,
+        float scaleFactor)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        uint w = Math.Max(1u, physicalWidth);
+        uint h = Math.Max(1u, physicalHeight);
+        float s = float.IsFinite(scaleFactor) && scaleFactor is > 0f and <= 8f ? scaleFactor : 1f;
+        _compositionTarget?.SetRawHandle(in rawHandles, w, h, s);
+        NotifyExternalResize(w, h, s);
+    }
+
+    public void DetachExternalSurface()
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        FerroHostRawHandles empty = default;
+        _compositionTarget?.SetRawHandle(in empty, 1u, 1u, (float)_scaleFactor);
+    }
+
+    public void NotifyExternalResize(uint physicalWidth, uint physicalHeight, float scaleFactor)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        float s = float.IsFinite(scaleFactor) && scaleFactor is > 0f and <= 8f ? scaleFactor : 1f;
+        _scaleFactor = s;
+        _width = Math.Max(1.0, physicalWidth / (double)s);
+        _height = Math.Max(1.0, physicalHeight / (double)s);
+        _compositionTarget?.Resize(Math.Max(1u, physicalWidth), Math.Max(1u, physicalHeight), s);
+        MarkRenderDirty();
+    }
+
+    public byte[] ReadPixelsRgba(out uint width, out uint height, out uint stride)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        if (_compositionTarget is not null)
+        {
+            return _compositionTarget.ReadPixelsRgba(out width, out height, out stride);
+        }
+
+        width = 0;
+        height = 0;
+        stride = 0;
+        return Array.Empty<byte>();
+    }
+
+    public FerroHostInsets GetInsets()
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        return _window is not null && !_window.IsDisposed
+            ? _window.GetInsets()
+            : default;
+    }
+
+    public void SetTextInputOptions(in FerroHostTextInputOptions options)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        if (_window is not null && !_window.IsDisposed)
+        {
+            _window.SetTextInputOptions(in options);
+        }
+    }
+
+    public void SetBackHandled(bool canGoBack)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        if (_window is not null && !_window.IsDisposed)
+        {
+            _window.SetBackHandled(canGoBack);
+        }
+    }
+
+    public void TriggerHapticFeedback(uint actionCode = 0u, uint feedbackType = 3u)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        if (_window is not null && !_window.IsDisposed)
+        {
+            _window.TriggerHapticFeedback(actionCode, feedbackType);
+        }
+    }
+
     private void DetachPresentationSource()
     {
         IFerroPresentationSourceAdapter? src = Interlocked.Exchange(ref _presentationSource, null);

@@ -1,0 +1,26 @@
+<Project>
+  <PropertyGroup>
+    <LibreWpfFerroUiProjectPath>$(MSBuildThisFileDirectory)..\..\..\src\LibreWPF.FerroUI\LibreWPF.FerroUI.csproj</LibreWpfFerroUiProjectPath>
+    <ProGpuWpfManagedPackageVersion Condition="'$(ProGpuWpfManagedPackageVersion)' == ''">0.1.0-preview.74</ProGpuWpfManagedPackageVersion>
+  </PropertyGroup>
+
+  <Import Project="..\..\..\packaging\LibreWPF.Sdk.WebAssembly\Sdk\Sdk.props" />
+
+  <PropertyGroup>
+    <UseWPF>true</UseWPF>
+    <AssemblyName>PerfLibreWpfFerroUI.Browser</AssemblyName>
+    <RootNamespace>PerfWpf</RootNamespace>
+    <DefineConstants>$(DefineConstants);LIBREWPF;LIBREWPF_BACKEND_FERROUI;LIBREWPF_BROWSER</DefineConstants>
+    <NuGetAudit>false</NuGetAudit>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Compile Include="..\Shared\*.cs" Link="Shared\%(Filename)%(Extension)" />
+    <Compile Include="..\PerfWpf\*.cs" Link="PerfWpf\%(Filename)%(Extension)" />
+    <EmbeddedResource Include="..\Assets\fonts\*.ttf" LogicalName="fonts.%(Filename)%(Extension)" />
+    <EmbeddedResource Include="..\Assets\chat-assets\spin.gif" LogicalName="chat-assets.spin.gif" />
+    <EmbeddedResource Include="..\Assets\chat-assets\progress.svg" LogicalName="chat-assets.progress.svg" />
+  </ItemGroup>
+
+  <Import Project="..\..\..\packaging\LibreWPF.Sdk.WebAssembly\Sdk\Sdk.targets" />
+</Project>

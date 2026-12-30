@@ -35,6 +35,9 @@
     <_LibreWpfIsFerroUiBackend Condition="'$(_LibreWpfResolvedBackend)' == 'FerroUI'">true</_LibreWpfIsFerroUiBackend>
     <_LibreWpfIsFerroUiBackend Condition="'$(_LibreWpfIsFerroUiBackend)' != 'true'">false</_LibreWpfIsFerroUiBackend>
     <_LibreWpfFerroUiReferenceRoot Condition="'$(LibreWpfFerroUiReferenceRoot)' != ''">$([MSBuild]::EnsureTrailingSlash('$(LibreWpfFerroUiReferenceRoot)'))</_LibreWpfFerroUiReferenceRoot>
+    <!-- Prune legacy Win32/Vista/XP themes on mobile/browser by default (saves >10 MB raw); desktop keeps All. -->
+    <LibreWpfThemes Condition="'$(LibreWpfThemes)' == '' And '$(_LibreWpfIsMobileOrBrowser)' == 'true'">Fluent</LibreWpfThemes>
+    <LibreWpfThemes Condition="'$(LibreWpfThemes)' == ''">All</LibreWpfThemes>
   </PropertyGroup>
 
   <ItemGroup Condition="'$(ProGpuWpfUsePortableFrameworkReferences)' == 'true' And '$(ManagePackageVersionsCentrally)' != 'true'">
@@ -309,6 +312,57 @@
     <PackageReference Include="LibreWPF.FerroUI" VersionOverride="$(LibreWpfFerroUiPackageVersion)" />
   </ItemGroup>
 
+  <!-- Per-RID native FerroUI Host C-ABI runtime package resolution (downloads only the active platform's native binary). -->
+  <PropertyGroup Condition="'$(_LibreWpfIsFerroUiBackend)' == 'true' And '$(ProGpuWpfReferenceMode)' == 'Package' And '$(LibreWpfAutoReferenceFerroUiRuntime)' == 'true' And '$(LibreWpfFerroUiNativeRoot)' == ''">
+    <_LibreWpfFerroRuntimeRid Condition="'$(_LibreWpfIsAndroid)' == 'true'">android</_LibreWpfFerroRuntimeRid>
+    <_LibreWpfFerroRuntimeRid Condition="'$(_LibreWpfFerroRuntimeRid)' == '' And '$(_LibreWpfIsIos)' == 'true'">ios</_LibreWpfFerroRuntimeRid>
+    <_LibreWpfFerroRuntimeRid Condition="'$(_LibreWpfFerroRuntimeRid)' == '' And '$(_LibreWpfIsBrowser)' == 'true'">browser-wasm</_LibreWpfFerroRuntimeRid>
+    <_LibreWpfFerroRuntimeRid Condition="'$(_LibreWpfFerroRuntimeRid)' == '' And '$(RuntimeIdentifier)' != ''">$(RuntimeIdentifier)</_LibreWpfFerroRuntimeRid>
+    <_LibreWpfFerroRuntimeRid Condition="'$(_LibreWpfFerroRuntimeRid)' == '' And '$(NETCoreSdkPortableRuntimeIdentifier)' != ''">$(NETCoreSdkPortableRuntimeIdentifier)</_LibreWpfFerroRuntimeRid>
+  </PropertyGroup>
+  <ItemGroup Condition="'$(_LibreWpfIsFerroUiBackend)' == 'true' And '$(ProGpuWpfReferenceMode)' == 'Package' And '$(LibreWpfAutoReferenceFerroUiRuntime)' == 'true' And '$(LibreWpfFerroUiNativeRoot)' == '' And '$(_LibreWpfFerroRuntimeRid)' != '' And '$(LibreWpfFerroUiProjectPath)' == ''">
+    <PackageReference Include="ProGPU.FerroUI.Runtime.$(_LibreWpfFerroRuntimeRid)" Version="$(ProGpuPackageVersion)"
+                      Condition="'$(ManagePackageVersionsCentrally)' != 'true'" />
+    <PackageReference Include="ProGPU.FerroUI.Runtime.$(_LibreWpfFerroRuntimeRid)" VersionOverride="$(ProGpuPackageVersion)"
+                      Condition="'$(ManagePackageVersionsCentrally)' == 'true'" />
+  </ItemGroup>
+
+  <!-- Local source/dev native staging when LibreWpfFerroUiNativeRoot is supplied.
+       Supports both flat (<root>/<rid>/<lib>) and host_capi_package.py layouts. -->
+  <PropertyGroup Condition="'$(_LibreWpfIsFerroUiBackend)' == 'true' And '$(LibreWpfFerroUiNativeRoot)' != '' And '$(_LibreWpfIsBrowser)' == 'true'">
+    <_LibreWpfLocalWasmArchive Condition="Exists('$(LibreWpfFerroUiNativeRoot)/browser-wasm/libferroui_host_capi.a')">$(LibreWpfFerroUiNativeRoot)/browser-wasm/libferroui_host_capi.a</_LibreWpfLocalWasmArchive>
+    <_LibreWpfLocalWasmArchive Condition="'$(_LibreWpfLocalWasmArchive)' == '' And Exists('$(LibreWpfFerroUiNativeRoot)/browser-wasm/buildTransitive/browser-wasm/libferroui_host_capi.a')">$(LibreWpfFerroUiNativeRoot)/browser-wasm/buildTransitive/browser-wasm/libferroui_host_capi.a</_LibreWpfLocalWasmArchive>
+    <_LibreWpfLocalWasmArchive Condition="'$(_LibreWpfLocalWasmArchive)' == '' And Exists('$(LibreWpfFerroUiNativeRoot)/browser-wasm/runtimes/browser-wasm/native/libferroui_host_capi.a')">$(LibreWpfFerroUiNativeRoot)/browser-wasm/runtimes/browser-wasm/native/libferroui_host_capi.a</_LibreWpfLocalWasmArchive>
+    <ProGpuFerroUiWasmNativeSupplied Condition="'$(_LibreWpfLocalWasmArchive)' != ''">true</ProGpuFerroUiWasmNativeSupplied>
+    <WasmBuildNative Condition="'$(_LibreWpfLocalWasmArchive)' != '' And '$(WasmBuildNative)' == ''">true</WasmBuildNative>
+  </PropertyGroup>
+  <ItemGroup Condition="'$(_LibreWpfLocalWasmArchive)' != ''">
+    <NativeFileReference Include="$(_LibreWpfLocalWasmArchive)" />
+    <DirectPInvoke Include="ferroui_host_capi" />
+  </ItemGroup>
+  <Target Name="_LibreWpfStageLocalFerroUiAndroidNative"
+          BeforeTargets="_CategorizeAndroidLibraries;PrepareForBuild;_CheckProjectItems;_BuildLibraryImportsCache"
+          Condition="'$(_LibreWpfIsFerroUiBackend)' == 'true' And '$(_LibreWpfIsAndroid)' == 'true' And '$(LibreWpfFerroUiNativeRoot)' != ''">
+    <PropertyGroup>
+      <_LibreWpfLocalAndroidArm64 Condition="Exists('$(LibreWpfFerroUiNativeRoot)/android-arm64/libferroui_host_capi.so')">$(LibreWpfFerroUiNativeRoot)/android-arm64/libferroui_host_capi.so</_LibreWpfLocalAndroidArm64>
+      <_LibreWpfLocalAndroidArm64 Condition="'$(_LibreWpfLocalAndroidArm64)' == '' And Exists('$(LibreWpfFerroUiNativeRoot)/android-arm64/lib/arm64-v8a/libferroui_host_capi.so')">$(LibreWpfFerroUiNativeRoot)/android-arm64/lib/arm64-v8a/libferroui_host_capi.so</_LibreWpfLocalAndroidArm64>
+      <_LibreWpfLocalAndroidArm64 Condition="'$(_LibreWpfLocalAndroidArm64)' == '' And Exists('$(LibreWpfFerroUiNativeRoot)/android-arm64/runtimes/android-arm64/native/libferroui_host_capi.so')">$(LibreWpfFerroUiNativeRoot)/android-arm64/runtimes/android-arm64/native/libferroui_host_capi.so</_LibreWpfLocalAndroidArm64>
+      <_LibreWpfLocalAndroidX64 Condition="Exists('$(LibreWpfFerroUiNativeRoot)/android-x64/libferroui_host_capi.so')">$(LibreWpfFerroUiNativeRoot)/android-x64/libferroui_host_capi.so</_LibreWpfLocalAndroidX64>
+      <_LibreWpfLocalAndroidX64 Condition="'$(_LibreWpfLocalAndroidX64)' == '' And Exists('$(LibreWpfFerroUiNativeRoot)/android-x64/lib/x86_64/libferroui_host_capi.so')">$(LibreWpfFerroUiNativeRoot)/android-x64/lib/x86_64/libferroui_host_capi.so</_LibreWpfLocalAndroidX64>
+      <_LibreWpfLocalAndroidX64 Condition="'$(_LibreWpfLocalAndroidX64)' == '' And Exists('$(LibreWpfFerroUiNativeRoot)/android-x64/runtimes/android-x64/native/libferroui_host_capi.so')">$(LibreWpfFerroUiNativeRoot)/android-x64/runtimes/android-x64/native/libferroui_host_capi.so</_LibreWpfLocalAndroidX64>
+    </PropertyGroup>
+    <ItemGroup>
+      <AndroidNativeLibrary Include="$(_LibreWpfLocalAndroidArm64)"
+                            Condition="'$(_LibreWpfLocalAndroidArm64)' != ''">
+        <Abi>arm64-v8a</Abi>
+      </AndroidNativeLibrary>
+      <AndroidNativeLibrary Include="$(_LibreWpfLocalAndroidX64)"
+                            Condition="'$(_LibreWpfLocalAndroidX64)' != ''">
+        <Abi>x86_64</Abi>
+      </AndroidNativeLibrary>
+    </ItemGroup>
+  </Target>
+
   <PropertyGroup Condition="'$(ProGpuWpfUsePortableFrameworkReferences)' == 'true' And '$(_LibreWpfIsFerroUiBackend)' == 'true' And '$(LibreWpfFerroUiProjectPath)' != ''">
     <_LibreWpfFerroUiInteropProjectPath Condition="'$(LibreWpfFerroUiInteropProjectPath)' != ''">$(LibreWpfFerroUiInteropProjectPath)</_LibreWpfFerroUiInteropProjectPath>
     <_LibreWpfFerroUiInteropProjectPath Condition="'$(_LibreWpfFerroUiInteropProjectPath)' == ''">$([System.IO.Path]::GetFullPath('$([System.IO.Path]::GetDirectoryName('$(LibreWpfFerroUiProjectPath)'))/../ProGPU.Wpf.Interop/ProGPU.Wpf.Interop.csproj'))</_LibreWpfFerroUiInteropProjectPath>
@@ -524,8 +578,16 @@
     -->
     <ItemGroup>
       <_ProGpuWpfManagedTransportDependencyRuntimeAsset
-        Include="$(_ProGpuWpfManagedTransportRuntimeRoot)*.dll"
-        Exclude="$(_ProGpuWpfManagedTransportRuntimeRoot)PresentationCore.dll" />
+        Include="$(_ProGpuWpfManagedTransportRuntimeRoot)*.dll" />
+      <!-- Only exclude portable lib/PresentationCore.dll when a Windows RID provides the
+           win-x86/win-x64/win-arm64 PresentationCore.dll asset; non-Windows, Android, iOS,
+           and Browser WASM targets require the portable lib/PresentationCore.dll. -->
+      <_ProGpuWpfManagedTransportDependencyRuntimeAsset
+        Remove="$(_ProGpuWpfManagedTransportRuntimeRoot)PresentationCore.dll"
+        Condition="'$(RuntimeIdentifier)' != '' And $([System.String]::Copy('$(RuntimeIdentifier)').StartsWith('win'))" />
+      <_ProGpuWpfManagedTransportDependencyRuntimeAsset
+        Remove="$(_ProGpuWpfManagedTransportRuntimeRoot)PresentationFramework.Aero.dll;$(_ProGpuWpfManagedTransportRuntimeRoot)PresentationFramework.Aero2.dll;$(_ProGpuWpfManagedTransportRuntimeRoot)PresentationFramework.AeroLite.dll;$(_ProGpuWpfManagedTransportRuntimeRoot)PresentationFramework.Classic.dll;$(_ProGpuWpfManagedTransportRuntimeRoot)PresentationFramework.Luna.dll;$(_ProGpuWpfManagedTransportRuntimeRoot)PresentationFramework.Royale.dll;$(_ProGpuWpfManagedTransportRuntimeRoot)System.Windows.Controls.Ribbon.dll"
+        Condition="'$(LibreWpfThemes)' == 'Fluent'" />
       <_ProGpuWpfManagedTransportDependencyRuntimeAsset
         Remove="$(_ProGpuWpfManagedTransportRuntimeRoot)System.Private.Windows.Core.dll"
         Condition="'$(ProGpuWpfUsePortableWinFormsCompat)' == 'true' And '$(ProGpuWpfUseLibreWinForms)' == 'true' And '$(ProGpuWpfUseCanonicalLibreWinForms)' == 'true'" />
@@ -573,6 +635,9 @@
 
     <ItemGroup>
       <_ProGpuWpfManagedTransportRuntimeAsset Include="$(_ProGpuWpfManagedTransportRuntimeRoot)*.dll" />
+      <_ProGpuWpfManagedTransportRuntimeAsset
+        Remove="$(_ProGpuWpfManagedTransportRuntimeRoot)PresentationFramework.Aero.dll;$(_ProGpuWpfManagedTransportRuntimeRoot)PresentationFramework.Aero2.dll;$(_ProGpuWpfManagedTransportRuntimeRoot)PresentationFramework.AeroLite.dll;$(_ProGpuWpfManagedTransportRuntimeRoot)PresentationFramework.Classic.dll;$(_ProGpuWpfManagedTransportRuntimeRoot)PresentationFramework.Luna.dll;$(_ProGpuWpfManagedTransportRuntimeRoot)PresentationFramework.Royale.dll;$(_ProGpuWpfManagedTransportRuntimeRoot)System.Windows.Controls.Ribbon.dll"
+        Condition="'$(LibreWpfThemes)' == 'Fluent'" />
       <_ProGpuWpfManagedTransportRuntimeAsset
         Remove="$(_ProGpuWpfManagedTransportRuntimeRoot)System.Private.Windows.Core.dll"
         Condition="'$(ProGpuWpfUsePortableWinFormsCompat)' == 'true' And '$(ProGpuWpfUseLibreWinForms)' == 'true' And '$(ProGpuWpfUseCanonicalLibreWinForms)' == 'true'" />
