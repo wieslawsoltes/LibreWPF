@@ -469,8 +469,23 @@ namespace MS.Internal.Text.TextInterface
             {
                 yield return appFontsDir;
             }
+            string localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+            if (!string.IsNullOrEmpty(localAppData))
+            {
+                string localFontsDir = Path.Combine(localAppData, "LibreWPF", "Fonts");
+                if (Directory.Exists(localFontsDir) &&
+                    !string.Equals(localFontsDir, appFontsDir, StringComparison.Ordinal))
+                {
+                    yield return localFontsDir;
+                }
+            }
             if (OperatingSystem.IsBrowser())
             {
+                if (Directory.Exists("/LibreWPF/Fonts") &&
+                    !string.Equals("/LibreWPF/Fonts", appFontsDir, StringComparison.Ordinal))
+                {
+                    yield return "/LibreWPF/Fonts";
+                }
                 yield break;
             }
             if (OperatingSystem.IsAndroid())
@@ -522,6 +537,10 @@ namespace MS.Internal.Text.TextInterface
         {
             ("Arial", new[] { "Arial", "Helvetica Neue", "Helvetica", "SF Pro Text", ".SF NS Text", "Roboto", "Liberation Sans", "DejaVu Sans", "Noto Sans", "LibreWPF Fluent Symbols" }),
             ("Segoe UI", new[] { "Arial", "Helvetica Neue", "Helvetica", "SF Pro Text", ".SF NS Text", "Roboto", "Liberation Sans", "DejaVu Sans", "Noto Sans" }),
+            ("Segoe UI Variable", new[] { "Segoe UI", "SF Pro Text", ".SF NS Text", "Helvetica Neue", "Arial", "Roboto", "Liberation Sans", "DejaVu Sans", "Noto Sans" }),
+            ("Segoe UI Variable Display", new[] { "Segoe UI", "SF Pro Display", "SF Pro Text", "Helvetica Neue", "Arial", "Roboto", "Liberation Sans", "DejaVu Sans", "Noto Sans" }),
+            ("Segoe UI Variable Small", new[] { "Segoe UI", "SF Pro Text", "Helvetica Neue", "Arial", "Roboto", "Liberation Sans", "DejaVu Sans", "Noto Sans" }),
+            ("Segoe UI Variable Text", new[] { "Segoe UI", "SF Pro Text", "Helvetica Neue", "Arial", "Roboto", "Liberation Sans", "DejaVu Sans", "Noto Sans" }),
             ("Segoe UI Light", new[] { "Arial", "Helvetica Neue", "Helvetica", "SF Pro Text", ".SF NS Text", "Roboto", "Liberation Sans", "DejaVu Sans", "Noto Sans" }),
             ("Segoe UI Semibold", new[] { "Arial", "Helvetica Neue", "Helvetica", "SF Pro Text", ".SF NS Text", "Roboto", "Liberation Sans", "DejaVu Sans", "Noto Sans" }),
             ("Segoe Fluent Icons", new[] { "LibreWPF Fluent Symbols" }),

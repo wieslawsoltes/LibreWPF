@@ -5049,6 +5049,19 @@ namespace System.Windows
             return true;
         }
 
+        private static readonly System.Collections.Concurrent.ConcurrentDictionary<Type, bool> s_customGetLayoutClipCache = new();
+
+        private static bool HasCustomGetLayoutClip(Type elementType)
+        {
+            return s_customGetLayoutClipCache.GetOrAdd(elementType, static t =>
+            {
+                System.Reflection.MethodInfo m = t.GetMethod(
+                    nameof(GetLayoutClip),
+                    System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Public);
+                return m != null && m.DeclaringType != typeof(FrameworkElement);
+            });
+        }
+
         internal override bool TryGetPortableVisualFastStateCore(out PortableVisualFastState state)
         {
             Vector offset = VisualOffset;
@@ -5061,24 +5074,22 @@ namespace System.Windows
 
             if (IsMeasureValid && IsArrangeValid)
             {
+                bool customClip = HasCustomGetLayoutClip(GetType());
                 if (!NeedsClipBounds && !clipToBounds)
                 {
-                    // Common case: unclipped FrameworkElement without NeedsClipBounds or ClipToBounds.
-                    // Custom overrides (e.g. ScrollContentPresenter) still override GetLayoutClip;
-                    // only check when ClipToBounds or NeedsClipBounds is active or when a custom override exists.
-                    if (this is Controls.ScrollContentPresenter)
+                    if (customClip)
                     {
                         layoutClip = GetLayoutClip(PreviousArrangeRect.Size);
                     }
                 }
                 else if (clipToBounds
                     && !NeedsClipBounds
+                    && !customClip
                     && LayoutTransformDataField.GetValue(this) == null
                     && FlowDirection == FlowDirection.LeftToRight
                     && !UseLayoutRounding
                     && double.IsPositiveInfinity(MaxWidth)
-                    && double.IsPositiveInfinity(MaxHeight)
-                    && !(this is Controls.ScrollContentPresenter))
+                    && double.IsPositiveInfinity(MaxHeight))
                 {
                     // Zero-allocation axis-aligned clip rect matching FrameworkElement.GetLayoutClip!
                     hasLayoutClipRect = true;
@@ -5110,6 +5121,7 @@ namespace System.Windows
                         scrollableAreaClip.Value.Height)
                     : PortableRect.Empty,
                 Opacity = VisualOpacity,
+                OpacityMask = VisualOpacityMask,
                 Effect = VisualEffectInternal,
                 BitmapEffect = VisualBitmapEffectInternal,
                 HasRenderSize = true,

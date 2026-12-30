@@ -782,13 +782,17 @@ namespace System.Windows
                     _reloadFluentDictionary = true;
                 }
 
-                if(IsSourceWindowNull)
+                if (IsSourceWindowNull && OperatingSystem.IsWindows())
                 {
                     _deferThemeLoading = true;
                 }
-                else
+                else if (AreResourcesInitialized)
                 {
                     ThemeManager.OnWindowThemeChanged(this, oldTheme, value);
+                }
+                else
+                {
+                    _deferThemeLoading = true;
                 }
             }
         }
@@ -2854,7 +2858,7 @@ namespace System.Windows
                 UnsafeNativeMethods.ChangeWindowMessageFilterEx(_swh.Handle, WindowMessage.WM_COMMAND, MSGFLT.ALLOW, out info);
             }
 
-            if (Standard.Utility.IsOSWindows10OrNewer)
+            if (Standard.Utility.IsOSWindows10OrNewer || !OperatingSystem.IsWindows())
             {
                 if (ThemeManager.IsFluentThemeEnabled)
                 {

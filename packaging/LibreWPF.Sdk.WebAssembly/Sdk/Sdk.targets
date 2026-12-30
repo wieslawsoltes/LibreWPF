@@ -10,6 +10,7 @@
     <ProGpuWpfEnableWin32CompatShim>false</ProGpuWpfEnableWin32CompatShim>
     <_SuppressWpfTrimError>true</_SuppressWpfTrimError>
     <TrimMode Condition="'$(TrimMode)' == ''">partial</TrimMode>
+    <WasmInitialHeapSize Condition="'$(WasmInitialHeapSize)' == ''">134217728</WasmInitialHeapSize>
     <JsonSerializerIsReflectionEnabledByDefault Condition="'$(JsonSerializerIsReflectionEnabledByDefault)' == ''">true</JsonSerializerIsReflectionEnabledByDefault>
     <ProGpuWpfUseWpfMarkup Condition="'$(ProGpuWpfUseWpfMarkup)' == '' And '$(UseWPF)' != ''">$(UseWPF)</ProGpuWpfUseWpfMarkup>
     <ProGpuWpfUseWpfMarkup Condition="'$(ProGpuWpfUseWpfMarkup)' == ''">true</ProGpuWpfUseWpfMarkup>
@@ -34,4 +35,31 @@
           Condition="'$(ProGpuWpfUsePortableFrameworkReferences)' == 'true' And Exists('$(_LibreWpfWasmTargetsDir)ProGPU.Wpf.Sdk.PortableMarkup.targets')" />
   <Import Project="$(_LibreWpfWasmTargetsDir)ProGPU.Wpf.Sdk.targets"
           Condition="Exists('$(_LibreWpfWasmTargetsDir)ProGPU.Wpf.Sdk.targets')" />
+
+  <!-- Embed FluentSymbols icon font and compact Roboto UI fonts into the Browser WASM app
+       assembly so ProGPU.Wpf.Sdk.PortableBootstrap extracts them into Emscripten VFS
+       (/LibreWPF/Fonts/...) synchronously before Application startup (works with both
+       Microsoft.NET.Sdk.WebAssembly StaticWebAssets and WasmAppBuilder bundles). -->
+  <Target Name="_LibreWpfStageBrowserVfsFonts"
+          BeforeTargets="AssignTargetPaths;PrepareResourceNames;CoreCompile;_WasmGenerateAppBundle;WasmBuildApp;WasmTriggerPublishApp;ComputeFilesToPublish"
+          Condition="'$(DisableLibreWpfBrowserDefaultFonts)' != 'true'">
+    <PropertyGroup>
+      <_LibreWpfBrowserSdkFontsDir>$([MSBuild]::EnsureTrailingSlash('$(MSBuildThisFileDirectory)..\assets\LibreWPF\Fonts'))</_LibreWpfBrowserSdkFontsDir>
+      <_LibreWpfBrowserTransportSymbolFont Condition="'$(PkgLibreWPF_Transport)' != ''">$([MSBuild]::EnsureTrailingSlash('$(PkgLibreWPF_Transport)'))buildTransitive/assets/LibreWPF/Fonts/LibreWPF.FluentSymbols.ttf</_LibreWpfBrowserTransportSymbolFont>
+    </PropertyGroup>
+    <ItemGroup>
+      <EmbeddedResource Include="$(_LibreWpfBrowserTransportSymbolFont)"
+                        Condition="'$(_LibreWpfBrowserTransportSymbolFont)' != '' And Exists('$(_LibreWpfBrowserTransportSymbolFont)')">
+        <LogicalName>LibreWPF.Fonts.LibreWPF.FluentSymbols.ttf</LogicalName>
+      </EmbeddedResource>
+      <EmbeddedResource Include="$(_LibreWpfBrowserSdkFontsDir)Roboto-Regular.ttf"
+                        Condition="Exists('$(_LibreWpfBrowserSdkFontsDir)Roboto-Regular.ttf')">
+        <LogicalName>LibreWPF.Fonts.Roboto-Regular.ttf</LogicalName>
+      </EmbeddedResource>
+      <EmbeddedResource Include="$(_LibreWpfBrowserSdkFontsDir)Roboto-Bold.ttf"
+                        Condition="Exists('$(_LibreWpfBrowserSdkFontsDir)Roboto-Bold.ttf')">
+        <LogicalName>LibreWPF.Fonts.Roboto-Bold.ttf</LogicalName>
+      </EmbeddedResource>
+    </ItemGroup>
+  </Target>
 </Project>

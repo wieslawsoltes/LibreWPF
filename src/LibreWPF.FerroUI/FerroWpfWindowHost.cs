@@ -82,6 +82,20 @@ public sealed class FerroWpfWindowHost : ILibreWpfWindowHost
     private float _lastClickY;
     private int _clickCount;
 
+    // Touch-to-scroll gesture state (8 DIP slop before cancelling tap and panning)
+    private bool _touchActive;
+    private bool _touchScrolling;
+    private ulong _activeTouchId;
+    private float _touchStartX;
+    private float _touchStartY;
+    private float _touchLastX;
+    private float _touchLastY;
+
+    // Native IME caret tracking
+    private object? _caretOwner;
+    private FerroNativeCaretBridge? _caretBridge;
+    private bool _hasExternalSurfaceSize;
+
     public FerroWpfWindowHost(
         FerroWindow window,
         FerroWpfDispatcherPump? pump,
@@ -260,6 +274,11 @@ public sealed class FerroWpfWindowHost : ILibreWpfWindowHost
         source.SetClientSize(_width, _height);
         source.SetClientOrigin(_posX * _scaleFactor, _posY * _scaleFactor);
         source.HitTestOverride = HitTestPresentationSource;
+        if (source.RawSource is IPortableNativeCaretHost caretHost)
+        {
+            _caretBridge ??= new FerroNativeCaretBridge(this);
+            caretHost.NativeCaretService = _caretBridge;
+        }
     }
 
     internal void SetLifecycleRegistrations(IDisposable? mediaContextReg, IDisposable? idleWorkReg)
@@ -593,6 +612,10 @@ public sealed class FerroWpfWindowHost : ILibreWpfWindowHost
         {
             case FerroHostEventKind.Resized:
             {
+                if (_hasExternalSurfaceSize)
+                {
+                    break;
+                }
                 FerroEventReader.UnpackResized(
                     in record,
                     out float logicalW,
@@ -711,6 +734,13 @@ public sealed class FerroWpfWindowHost : ILibreWpfWindowHost
                     out int physicalKey,
                     out ulong deviceId);
                 LibreWpfHostModifiers mods = RemapFerroModifiers(ferroMods);
+                if ((OperatingSystem.IsMacOS() || OperatingSystem.IsIOS() || OperatingSystem.IsMacCatalyst()) &&
+                    (mods & LibreWpfHostModifiers.Super) != 0 &&
+                    (mods & LibreWpfHostModifiers.Control) == 0 &&
+                    IsStandardAppleCommandShortcutKey(key))
+                {
+                    mods = (mods & ~LibreWpfHostModifiers.Super) | LibreWpfHostModifiers.Control;
+                }
                 var evt = new LibreWpfHostInputEvent(
                     isPressed ? LibreWpfHostInputEventKind.KeyDown : LibreWpfHostInputEventKind.KeyUp,
                     record.TimestampMs,
@@ -916,11 +946,17 @@ public sealed class FerroWpfWindowHost : ILibreWpfWindowHost
                         Text: text);
                     ForwardPortableInput(in textEvt, clickCount: 0);
                 }
+                else if (imeKind == FerroHostImeKind.Preedit)
+                {
+                    MarkRenderDirty();
+                }
                 break;
             }
 
             case FerroHostEventKind.PointerCancel:
             {
+                _touchActive = false;
+                _touchScrolling = false;
                 var evt = new LibreWpfHostInputEvent(
                     LibreWpfHostInputEventKind.PointerLeave,
                     record.TimestampMs,
@@ -947,27 +983,94 @@ public sealed class FerroWpfWindowHost : ILibreWpfWindowHost
                     out uint phase,
                     out uint ferroMods,
                     out ulong pointerId);
-                LibreWpfHostInputEventKind kind = phase switch
+                LibreWpfHostModifiers mods = RemapFerroModifiers(ferroMods);
+                const float touchScrollSlop = 8f;
+
+                if (phase == 0u)
                 {
-                    0u => LibreWpfHostInputEventKind.PointerDown,
-                    1u => LibreWpfHostInputEventKind.PointerMove,
-                    2u => LibreWpfHostInputEventKind.PointerUp,
-                    _ => LibreWpfHostInputEventKind.PointerLeave,
-                };
-                int button = phase is 0u or 2u ? 0 : -1;
-                var evt = new LibreWpfHostInputEvent(
-                    kind,
-                    record.TimestampMs,
-                    x, y, 0, 0,
-                    Button: button,
-                    Key: 0,
-                    PhysicalKey: 0,
-                    Modifiers: RemapFerroModifiers(ferroMods),
-                    PointerOrDeviceId: pointerId,
-                    DeviceKind: 2,
-                    Text: null);
-                InputReceived?.Invoke(evt);
-                ForwardPortableInput(in evt, clickCount: phase == 0u ? 1 : 0);
+                    _touchActive = true;
+                    _touchScrolling = false;
+                    _activeTouchId = pointerId;
+                    _touchStartX = _touchLastX = x;
+                    _touchStartY = _touchLastY = y;
+                    var downEvt = new LibreWpfHostInputEvent(
+                        LibreWpfHostInputEventKind.PointerDown,
+                        record.TimestampMs,
+                        x, y, 0, 0,
+                        Button: 0, Key: 0, PhysicalKey: 0,
+                        Modifiers: mods, PointerOrDeviceId: pointerId, DeviceKind: 2, Text: null);
+                    InputReceived?.Invoke(downEvt);
+                    ForwardPortableInput(in downEvt, clickCount: 1);
+                }
+                else if (phase == 1u && _touchActive && pointerId == _activeTouchId)
+                {
+                    float dx = x - _touchLastX;
+                    float dy = y - _touchLastY;
+                    _touchLastX = x;
+                    _touchLastY = y;
+                    if (!_touchScrolling && (MathF.Abs(x - _touchStartX) > touchScrollSlop || MathF.Abs(y - _touchStartY) > touchScrollSlop))
+                    {
+                        _touchScrolling = true;
+                        var cancelEvt = new LibreWpfHostInputEvent(
+                            LibreWpfHostInputEventKind.PointerLeave,
+                            record.TimestampMs,
+                            x, y, 0, 0,
+                            Button: -1, Key: 0, PhysicalKey: 0,
+                            Modifiers: mods, PointerOrDeviceId: pointerId, DeviceKind: 2, Text: null);
+                        ForwardPortableInput(in cancelEvt, clickCount: 0);
+                    }
+
+                    if (_touchScrolling)
+                    {
+                        var scrollEvt = new LibreWpfHostInputEvent(
+                            LibreWpfHostInputEventKind.PointerWheel,
+                            record.TimestampMs,
+                            x, y, dx / 20f, dy / 20f,
+                            Button: -1, Key: 0, PhysicalKey: 0,
+                            Modifiers: mods, PointerOrDeviceId: pointerId, DeviceKind: 2, Text: null);
+                        InputReceived?.Invoke(scrollEvt);
+                        ForwardPortableInput(in scrollEvt, clickCount: 0);
+                    }
+                    else
+                    {
+                        var moveEvt = new LibreWpfHostInputEvent(
+                            LibreWpfHostInputEventKind.PointerMove,
+                            record.TimestampMs,
+                            x, y, 0, 0,
+                            Button: -1, Key: 0, PhysicalKey: 0,
+                            Modifiers: mods, PointerOrDeviceId: pointerId, DeviceKind: 2, Text: null);
+                        InputReceived?.Invoke(moveEvt);
+                        ForwardPortableInput(in moveEvt, clickCount: 0);
+                    }
+                }
+                else
+                {
+                    bool wasScrolling = _touchScrolling;
+                    _touchActive = false;
+                    _touchScrolling = false;
+                    if (!wasScrolling && phase == 2u)
+                    {
+                        var upEvt = new LibreWpfHostInputEvent(
+                            LibreWpfHostInputEventKind.PointerUp,
+                            record.TimestampMs,
+                            x, y, 0, 0,
+                            Button: 0, Key: 0, PhysicalKey: 0,
+                            Modifiers: mods, PointerOrDeviceId: pointerId, DeviceKind: 2, Text: null);
+                        InputReceived?.Invoke(upEvt);
+                        ForwardPortableInput(in upEvt, clickCount: 0);
+                    }
+                    else
+                    {
+                        var leaveEvt = new LibreWpfHostInputEvent(
+                            LibreWpfHostInputEventKind.PointerLeave,
+                            record.TimestampMs,
+                            x, y, 0, 0,
+                            Button: -1, Key: 0, PhysicalKey: 0,
+                            Modifiers: mods, PointerOrDeviceId: pointerId, DeviceKind: 2, Text: null);
+                        InputReceived?.Invoke(leaveEvt);
+                        ForwardPortableInput(in leaveEvt, clickCount: 0);
+                    }
+                }
                 break;
             }
 
@@ -1057,9 +1160,12 @@ public sealed class FerroWpfWindowHost : ILibreWpfWindowHost
                 _sourceWindow,
                 pointerInput,
                 (int)evt.Modifiers,
-                out _))
+                out bool handled))
         {
-            MarkRenderDirty();
+            if (evt.Kind != LibreWpfHostInputEventKind.PointerMove || handled)
+            {
+                MarkRenderDirty();
+            }
             return;
         }
 
@@ -1120,8 +1226,18 @@ public sealed class FerroWpfWindowHost : ILibreWpfWindowHost
             modifiers: (int)evt.Modifiers);
 
         DispatchToWindowOrSource(activation, portableEvent);
-        MarkRenderDirty();
+        if (evt.Kind != LibreWpfHostInputEventKind.PointerMove || portableEvent.Handled)
+        {
+            MarkRenderDirty();
+        }
     }
+
+    private static bool IsStandardAppleCommandShortcutKey(int ferroKey) => ferroKey switch
+    {
+        2 or 18 or 21 or 22 or 23 or 24 or 25 or 26 or 32 => true, // Back, Space, End, Home, Arrows, Delete
+        44 or 46 or 49 or 57 or 58 or 59 or 62 or 65 or 66 or 67 or 68 or 69 => true, // A,C,F,N,O,P,S,V,W,X,Y,Z
+        _ => false,
+    };
 
     private void DispatchToWindowOrSource(
         IPortableWindowActivationServiceRegistrar activation,
@@ -1258,10 +1374,10 @@ public sealed class FerroWpfWindowHost : ILibreWpfWindowHost
         uint pw = Math.Max(1u, physicalWidth);
         uint ph = Math.Max(1u, physicalHeight);
         float s = float.IsFinite(scaleFactor) && scaleFactor is > 0f and <= 8f ? scaleFactor : 1f;
+        _hasExternalSurfaceSize = true;
         _scaleFactor = s;
         _width = Math.Max(1.0, pw / (double)s);
         _height = Math.Max(1.0, ph / (double)s);
-        _window?.SetSize((float)_width, (float)_height);
         _compositionTarget?.Resize(pw, ph, s);
         _presentationSource?.SetDeviceScale(s, s);
         _presentationSource?.SetClientSize(_width, _height);
@@ -1281,6 +1397,77 @@ public sealed class FerroWpfWindowHost : ILibreWpfWindowHost
         height = 0;
         stride = 0;
         return Array.Empty<byte>();
+    }
+
+    internal byte[] ReadPixelsRgbaInto(ref byte[] scratchBuffer, out uint width, out uint height, out uint stride)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        if (_compositionTarget is null)
+        {
+            width = height = stride = 0u;
+            return Array.Empty<byte>();
+        }
+
+        if (scratchBuffer.Length > 0 &&
+            _compositionTarget.TryReadPixelsRgba(scratchBuffer, out width, out height, out stride))
+        {
+            return scratchBuffer;
+        }
+
+        byte[] fresh = _compositionTarget.ReadPixelsRgba(out width, out height, out stride);
+        if (fresh.Length > 0)
+        {
+            scratchBuffer = fresh;
+        }
+        return scratchBuffer;
+    }
+
+    private bool UpdateNativeCaret(object owner, in PortableRect bounds)
+    {
+        if (_disposed || _window is null || _window.IsDisposed) return false;
+        _caretOwner = owner;
+        try
+        {
+            _window.SetImeActive(true);
+            float cx = (float)Math.Max(0.0, bounds.X);
+            float cy = (float)Math.Max(0.0, bounds.Y);
+            float cw = (float)Math.Max(1.0, bounds.Width);
+            float ch = (float)Math.Max(1.0, bounds.Height);
+            _window.SetImeRect(cx, cy, cw, ch);
+            var opts = FerroHostTextInputOptions.CreateDefault();
+            opts.CaretX = cx;
+            opts.CaretY = cy;
+            opts.CaretW = cw;
+            opts.CaretH = ch;
+            _window.SetTextInputOptions(in opts);
+            return true;
+        }
+        catch (FerroHostException)
+        {
+            return false;
+        }
+    }
+
+    private void ReleaseNativeCaret(object owner)
+    {
+        if (!ReferenceEquals(_caretOwner, owner)) return;
+        _caretOwner = null;
+        if (_disposed || _window is null || _window.IsDisposed) return;
+        try
+        {
+            _window.SetImeActive(false);
+        }
+        catch (FerroHostException)
+        {
+        }
+    }
+
+    private sealed class FerroNativeCaretBridge : IPortableNativeCaretService
+    {
+        private readonly FerroWpfWindowHost _host;
+        public FerroNativeCaretBridge(FerroWpfWindowHost host) => _host = host;
+        public bool TryUpdate(object owner, in PortableRect clientBounds) => _host.UpdateNativeCaret(owner, in clientBounds);
+        public void Release(object owner) => _host.ReleaseNativeCaret(owner);
     }
 
     public FerroHostInsets GetInsets()
@@ -1323,6 +1510,10 @@ public sealed class FerroWpfWindowHost : ILibreWpfWindowHost
         IFerroPresentationSourceAdapter? src = Interlocked.Exchange(ref _presentationSource, null);
         if (src is not null)
         {
+            if (src.RawSource is IPortableNativeCaretHost caretHost && ReferenceEquals(caretHost.NativeCaretService, _caretBridge))
+            {
+                caretHost.NativeCaretService = null;
+            }
             src.RenderRequested -= OnPresentationSourceRenderRequested;
             src.CursorRequested -= OnPresentationSourceCursorRequested;
             src.HitTestOverride = null;

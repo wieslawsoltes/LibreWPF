@@ -182,6 +182,7 @@ namespace System.Windows
                         scrollableAreaClip.Value.Height)
                     : PortableRect.Empty,
                 Opacity = VisualOpacity,
+                OpacityMask = VisualOpacityMask,
                 Effect = VisualEffectInternal,
                 BitmapEffect = VisualBitmapEffectInternal,
                 HasRenderSize = true,

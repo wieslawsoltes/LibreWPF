@@ -19,8 +19,9 @@ public sealed class FerroWpfResourceCache : ILibreWpfResourceResolver, IDisposab
     private readonly Dictionary<object, StampedGeometry> _geometries = new(ReferenceEqualityComparer.Instance);
     private readonly Dictionary<object, StampedGlyphRun> _glyphRuns = new(ReferenceEqualityComparer.Instance);
     private readonly Dictionary<object, FerroFont> _fontsByKey = new(ReferenceEqualityComparer.Instance);
+    private readonly Dictionary<FontDataFaceKey, FerroFont> _fontsByDataFace = new();
     private readonly Dictionary<(string Uri, uint FaceIndex), FerroFont> _fontsByUri = new();
-    private readonly Dictionary<string, FerroFont> _fontsByFamily = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<FontFamilyStyleKey, FerroFont> _fontsByFamily = new();
     private readonly List<IDisposable> _pendingRetirements = new();
     private readonly List<ulong> _retiredHandlesScratch = new(32);
     private readonly List<object> _evictKeysScratch = new(256);
@@ -570,22 +571,40 @@ public sealed class FerroWpfResourceCache : ILibreWpfResourceResolver, IDisposab
 
         if (nativeFont is PortableTextFont textFont && !textFont.Data.IsEmpty)
         {
-            object cacheKey = System.Runtime.InteropServices.MemoryMarshal.TryGetArray(textFont.Data, out ArraySegment<byte> seg) && seg.Array is not null
-                ? seg.Array
-                : (object)textFont;
-            if (_fontsByKey.TryGetValue(cacheKey, out FerroFont? cached) && !cached.IsDisposed)
+            if (System.Runtime.InteropServices.MemoryMarshal.TryGetArray(textFont.Data, out ArraySegment<byte> seg) && seg.Array is not null)
             {
-                return cached;
-            }
+                var dataKey = new FontDataFaceKey(seg.Array, textFont.FaceIndex);
+                if (_fontsByDataFace.TryGetValue(dataKey, out FerroFont? cachedFace) && !cachedFace.IsDisposed)
+                {
+                    return cachedFace;
+                }
 
-            try
-            {
-                FerroFont loaded = _renderer.LoadFontBytes(textFont.Data.Span, textFont.FaceIndex);
-                _fontsByKey[cacheKey] = loaded;
-                return loaded;
+                try
+                {
+                    FerroFont loaded = _renderer.LoadFontBytes(textFont.Data.Span, textFont.FaceIndex);
+                    _fontsByDataFace[dataKey] = loaded;
+                    return loaded;
+                }
+                catch (FerroHostException)
+                {
+                }
             }
-            catch (FerroHostException)
+            else
             {
+                if (_fontsByKey.TryGetValue(textFont, out FerroFont? cached) && !cached.IsDisposed)
+                {
+                    return cached;
+                }
+
+                try
+                {
+                    FerroFont loaded = _renderer.LoadFontBytes(textFont.Data.Span, textFont.FaceIndex);
+                    _fontsByKey[textFont] = loaded;
+                    return loaded;
+                }
+                catch (FerroHostException)
+                {
+                }
             }
         }
 
@@ -632,8 +651,11 @@ public sealed class FerroWpfResourceCache : ILibreWpfResourceResolver, IDisposab
             }
         }
 
-        // System font fallback by family name + weight/slant.
-        string styleKey = $"{(familyNames is { Length: > 0 } ? familyNames[0] : "")}|{(isBold ? 1 : 0)}|{(isItalic ? 1 : 0)}";
+        // System font fallback by family name + weight/slant (zero-allocation struct key).
+        var styleKey = new FontFamilyStyleKey(
+            familyNames is { Length: > 0 } ? familyNames[0] ?? string.Empty : string.Empty,
+            isBold,
+            isItalic);
         if (_fontsByFamily.TryGetValue(styleKey, out FerroFont? cachedFam) && !cachedFam.IsDisposed)
         {
             return cachedFam;
@@ -655,48 +677,261 @@ public sealed class FerroWpfResourceCache : ILibreWpfResourceResolver, IDisposab
         return null;
     }
 
+    private readonly struct FontDataFaceKey : IEquatable<FontDataFaceKey>
+    {
+        public readonly byte[] Data;
+        public readonly uint FaceIndex;
+
+        public FontDataFaceKey(byte[] data, uint faceIndex)
+        {
+            Data = data;
+            FaceIndex = faceIndex;
+        }
+
+        public bool Equals(FontDataFaceKey other) => ReferenceEquals(Data, other.Data) && FaceIndex == other.FaceIndex;
+        public override bool Equals(object? obj) => obj is FontDataFaceKey other && Equals(other);
+        public override int GetHashCode() => HashCode.Combine(RuntimeHelpers.GetHashCode(Data), FaceIndex);
+    }
+
+    private readonly struct FontFamilyStyleKey : IEquatable<FontFamilyStyleKey>
+    {
+        public readonly string Family;
+        public readonly bool IsBold;
+        public readonly bool IsItalic;
+
+        public FontFamilyStyleKey(string family, bool isBold, bool isItalic)
+        {
+            Family = family;
+            IsBold = isBold;
+            IsItalic = isItalic;
+        }
+
+        public bool Equals(FontFamilyStyleKey other) =>
+            IsBold == other.IsBold && IsItalic == other.IsItalic &&
+            StringComparer.OrdinalIgnoreCase.Equals(Family, other.Family);
+        public override bool Equals(object? obj) => obj is FontFamilyStyleKey other && Equals(other);
+        public override int GetHashCode() => HashCode.Combine(StringComparer.OrdinalIgnoreCase.GetHashCode(Family), IsBold, IsItalic);
+    }
+
     private static bool TryFindSystemFontBytes(string[]? families, bool isBold, bool isItalic, out byte[]? bytes, out uint faceIndex)
     {
         bytes = null;
         faceIndex = 0u;
+
+        bool wantsIconFont = false;
+        bool wantsMono = false;
+        bool wantsSerif = false;
+        if (families is not null)
+        {
+            for (int i = 0; i < families.Length; i++)
+            {
+                string? fam = families[i];
+                if (string.IsNullOrWhiteSpace(fam)) continue;
+                if (fam.Contains("Fluent", StringComparison.OrdinalIgnoreCase) ||
+                    fam.Contains("MDL2", StringComparison.OrdinalIgnoreCase) ||
+                    fam.Contains("Symbol", StringComparison.OrdinalIgnoreCase))
+                {
+                    wantsIconFont = true;
+                    break;
+                }
+                if (fam.Contains("Consolas", StringComparison.OrdinalIgnoreCase) ||
+                    fam.Contains("Courier", StringComparison.OrdinalIgnoreCase) ||
+                    fam.Contains("Mono", StringComparison.OrdinalIgnoreCase) ||
+                    fam.Contains("Menlo", StringComparison.OrdinalIgnoreCase) ||
+                    fam.Contains("Cascadia", StringComparison.OrdinalIgnoreCase))
+                {
+                    wantsMono = true;
+                }
+                else if (fam.Contains("Times", StringComparison.OrdinalIgnoreCase) ||
+                         fam.Contains("Georgia", StringComparison.OrdinalIgnoreCase) ||
+                         fam.Contains("Cambria", StringComparison.OrdinalIgnoreCase) ||
+                         fam.Contains("Serif", StringComparison.OrdinalIgnoreCase))
+                {
+                    wantsSerif = true;
+                }
+            }
+        }
+
+        if (wantsIconFont)
+        {
+            string[] iconCandidates =
+            [
+                Path.Combine(AppContext.BaseDirectory, "LibreWPF", "Fonts", "LibreWPF.FluentSymbols.ttf"),
+                Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "LibreWPF", "Fonts", "LibreWPF.FluentSymbols.ttf"),
+                "/LibreWPF/Fonts/LibreWPF.FluentSymbols.ttf",
+            ];
+            for (int i = 0; i < iconCandidates.Length; i++)
+            {
+                string path = iconCandidates[i];
+                if (!string.IsNullOrEmpty(path) && File.Exists(path))
+                {
+                    try
+                    {
+                        bytes = File.ReadAllBytes(path);
+                        return true;
+                    }
+                    catch
+                    {
+                    }
+                }
+            }
+        }
+
         if (OperatingSystem.IsBrowser())
         {
+            string[] fontDirs =
+            [
+                Path.Combine(AppContext.BaseDirectory, "LibreWPF", "Fonts"),
+                "/LibreWPF/Fonts",
+            ];
+            string preferredName = isBold ? "Roboto-Bold.ttf" : "Roboto-Regular.ttf";
+            for (int d = 0; d < fontDirs.Length; d++)
+            {
+                string appFontsDir = fontDirs[d];
+                if (!Directory.Exists(appFontsDir))
+                {
+                    continue;
+                }
+
+                string preferred = Path.Combine(appFontsDir, preferredName);
+                if (!wantsIconFont && File.Exists(preferred))
+                {
+                    try
+                    {
+                        bytes = File.ReadAllBytes(preferred);
+                        return true;
+                    }
+                    catch
+                    {
+                    }
+                }
+
+                foreach (string f in Directory.EnumerateFiles(appFontsDir, "*.ttf"))
+                {
+                    if (!wantsIconFont && f.EndsWith("LibreWPF.FluentSymbols.ttf", StringComparison.OrdinalIgnoreCase))
+                    {
+                        continue;
+                    }
+                    try
+                    {
+                        bytes = File.ReadAllBytes(f);
+                        return true;
+                    }
+                    catch
+                    {
+                    }
+                }
+            }
             return false;
         }
 
-        string[] candidates = OperatingSystem.IsMacOS()
-            ? [
-                isBold ? "/System/Library/Fonts/Supplemental/Arial Bold.ttf" : "/System/Library/Fonts/Supplemental/Arial.ttf",
-                "/System/Library/Fonts/SFNS.ttf",
-                "/System/Library/Fonts/Helvetica.ttc",
-                "/Library/Fonts/Arial.ttf",
-              ]
-            : (OperatingSystem.IsIOS() || OperatingSystem.IsMacCatalyst())
+        string[] candidates;
+        if (OperatingSystem.IsMacOS())
+        {
+            candidates = wantsMono
                 ? [
+                    "/System/Library/Fonts/Menlo.ttc",
+                    isBold ? "/System/Library/Fonts/Supplemental/Courier New Bold.ttf" : "/System/Library/Fonts/Supplemental/Courier New.ttf",
+                    "/System/Library/Fonts/Supplemental/Arial.ttf",
+                  ]
+                : wantsSerif
+                    ? [
+                        isBold && isItalic ? "/System/Library/Fonts/Supplemental/Georgia Bold Italic.ttf" :
+                        isBold ? "/System/Library/Fonts/Supplemental/Georgia Bold.ttf" :
+                        isItalic ? "/System/Library/Fonts/Supplemental/Georgia Italic.ttf" :
+                        "/System/Library/Fonts/Supplemental/Georgia.ttf",
+                        "/System/Library/Fonts/Supplemental/Times New Roman.ttf",
+                        "/System/Library/Fonts/Supplemental/Arial.ttf",
+                      ]
+                    : [
+                        isBold && isItalic ? "/System/Library/Fonts/Supplemental/Arial Bold Italic.ttf" :
+                        isBold ? "/System/Library/Fonts/Supplemental/Arial Bold.ttf" :
+                        isItalic ? "/System/Library/Fonts/Supplemental/Arial Italic.ttf" :
+                        "/System/Library/Fonts/Supplemental/Arial.ttf",
+                        "/System/Library/Fonts/SFNS.ttf",
+                        "/System/Library/Fonts/Helvetica.ttc",
+                        "/Library/Fonts/Arial.ttf",
+                      ];
+        }
+        else if (OperatingSystem.IsIOS() || OperatingSystem.IsMacCatalyst())
+        {
+            candidates = wantsMono
+                ? [
+                    "/System/Library/Fonts/Core/CourierNew.ttf",
+                    "/System/Library/Fonts/Core/SFUI.ttf",
+                  ]
+                : [
                     "/System/Library/Fonts/Core/SFUI.ttf",
                     "/System/Library/Fonts/CoreUI/SFUI.ttf",
                     "/System/Library/Fonts/Core/HelveticaNeue.ttc",
                     "/System/Library/Fonts/Core/Helvetica.ttc",
+                  ];
+        }
+        else if (OperatingSystem.IsAndroid())
+        {
+            candidates = wantsMono
+                ? [
+                    "/system/fonts/DroidSansMono.ttf",
+                    "/system/fonts/Roboto-Regular.ttf",
                   ]
-                : OperatingSystem.IsAndroid()
+                : wantsSerif
                     ? [
-                        isBold ? "/system/fonts/Roboto-Bold.ttf" : "/system/fonts/Roboto-Regular.ttf",
+                        isBold ? "/system/fonts/NotoSerif-Bold.ttf" : "/system/fonts/NotoSerif-Regular.ttf",
+                        "/system/fonts/Roboto-Regular.ttf",
+                      ]
+                    : [
+                        isBold && isItalic ? "/system/fonts/Roboto-BoldItalic.ttf" :
+                        isBold ? "/system/fonts/Roboto-Bold.ttf" :
+                        isItalic ? "/system/fonts/Roboto-Italic.ttf" :
+                        "/system/fonts/Roboto-Regular.ttf",
+                        "/system/fonts/RobotoStatic-Regular.ttf",
                         "/system/fonts/NotoSans-Regular.ttf",
                         "/system/fonts/DroidSans.ttf",
+                      ];
+        }
+        else if (OperatingSystem.IsWindows())
+        {
+            candidates = wantsMono
+                ? [
+                    isBold ? @"C:\Windows\Fonts\consolab.ttf" : @"C:\Windows\Fonts\consola.ttf",
+                    @"C:\Windows\Fonts\cour.ttf",
+                  ]
+                : wantsSerif
+                    ? [
+                        isBold ? @"C:\Windows\Fonts\georgiab.ttf" : @"C:\Windows\Fonts\georgia.ttf",
+                        @"C:\Windows\Fonts\times.ttf",
                       ]
-                    : OperatingSystem.IsWindows()
-                        ? [
-                            isBold ? @"C:\Windows\Fonts\segoeuib.ttf" : @"C:\Windows\Fonts\segoeui.ttf",
-                            isBold ? @"C:\Windows\Fonts\arialbd.ttf" : @"C:\Windows\Fonts\arial.ttf",
-                          ]
-                        : [
-                            isBold ? "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf" : "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
-                            "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
-                            "/usr/share/fonts/TTF/DejaVuSans.ttf",
-                          ];
+                    : [
+                        isBold && isItalic ? @"C:\Windows\Fonts\segoeuiz.ttf" :
+                        isBold ? @"C:\Windows\Fonts\segoeuib.ttf" :
+                        isItalic ? @"C:\Windows\Fonts\segoeuii.ttf" :
+                        @"C:\Windows\Fonts\segoeui.ttf",
+                        isBold ? @"C:\Windows\Fonts\arialbd.ttf" : @"C:\Windows\Fonts\arial.ttf",
+                      ];
+        }
+        else
+        {
+            candidates = wantsMono
+                ? [
+                    isBold ? "/usr/share/fonts/truetype/dejavu/DejaVuSansMono-Bold.ttf" : "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf",
+                    "/usr/share/fonts/truetype/liberation/LiberationMono-Regular.ttf",
+                    "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+                  ]
+                : wantsSerif
+                    ? [
+                        isBold ? "/usr/share/fonts/truetype/dejavu/DejaVuSerif-Bold.ttf" : "/usr/share/fonts/truetype/dejavu/DejaVuSerif.ttf",
+                        "/usr/share/fonts/truetype/liberation/LiberationSerif-Regular.ttf",
+                      ]
+                    : [
+                        isBold && isItalic ? "/usr/share/fonts/truetype/dejavu/DejaVuSans-BoldOblique.ttf" :
+                        isBold ? "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf" :
+                        isItalic ? "/usr/share/fonts/truetype/dejavu/DejaVuSans-Oblique.ttf" :
+                        "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+                        "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
+                        "/usr/share/fonts/TTF/DejaVuSans.ttf",
+                      ];
+        }
 
-        _ = families;
-        _ = isItalic;
         for (int i = 0; i < candidates.Length; i++)
         {
             if (File.Exists(candidates[i]))
