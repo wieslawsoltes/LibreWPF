@@ -43,7 +43,7 @@
       <_LibreWpfWasmVersionPropsLine Include="  &lt;PropertyGroup&gt;" />
       <_LibreWpfWasmVersionPropsLine Include="    &lt;_LibreWpfSdkPackageVersion&gt;$(_LibreWpfSdkPackageVersionToPack)&lt;/_LibreWpfSdkPackageVersion&gt;" />
       <_LibreWpfWasmVersionPropsLine Include="    &lt;_LibreWpfSdkProGpuPackageVersion&gt;$(_LibreWpfSdkProGpuPackageVersionToPack)&lt;/_LibreWpfSdkProGpuPackageVersion&gt;" />
-      <_LibreWpfWasmVersionPropsLine Include="    &lt;ProGpuPackageVersion Condition=&quot;'$(ProGpuPackageVersion)' == ''&quot;&gt;$(_LibreWpfSdkProGpuPackageVersionToPack)&lt;/ProGpuPackageVersion&gt;" />
+      <_LibreWpfWasmVersionPropsLine Include="    &lt;ProGpuPackageVersion&gt;$(_LibreWpfSdkProGpuPackageVersionToPack)&lt;/ProGpuPackageVersion&gt;" />
       <_LibreWpfWasmVersionPropsLine Include="  &lt;/PropertyGroup&gt;" />
       <_LibreWpfWasmVersionPropsLine Include="&lt;/Project&gt;" />
     </ItemGroup>
