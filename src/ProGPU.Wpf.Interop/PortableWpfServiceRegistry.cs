@@ -785,9 +785,22 @@ public interface IPortableWindowActivationServiceRegistrar
     void Clear();
 }
 
+public interface IPortableVisualBitmapRenderer
+{
+    bool TryRenderVisualToBitmap(
+        object visual,
+        int pixelWidth,
+        int pixelHeight,
+        double dpiX,
+        double dpiY,
+        byte[] pbgra32Buffer,
+        int stride);
+}
+
 public static partial class PortableWpfServiceRegistry
 {
     private static readonly object SyncRoot = new();
+    private static IPortableVisualBitmapRenderer? VisualBitmapRenderer;
     private static readonly Dictionary<PortableWpfServiceKey, IPortableWindowActivationServiceRegistrar> WindowActivationServices = new();
     private static readonly Dictionary<PortableWpfServiceKey, IPortableClipboardServiceRegistrar> ClipboardServices = new();
     private static readonly Dictionary<PortableWpfServiceKey, IPortableLauncherServiceRegistrar> LauncherServices = new();
@@ -1156,6 +1169,40 @@ public static partial class PortableWpfServiceRegistry
         {
             return DisplayMetricsSources.TryGetValue(serviceKey, out source!);
         }
+    }
+
+    public static IDisposable RegisterVisualBitmapRenderer(IPortableVisualBitmapRenderer renderer)
+    {
+        ArgumentNullException.ThrowIfNull(renderer);
+        lock (SyncRoot)
+        {
+            VisualBitmapRenderer = renderer;
+        }
+        return new VisualBitmapRendererRegistration(renderer);
+    }
+
+    public static bool TryRenderVisualToBitmap(
+        object visual,
+        int pixelWidth,
+        int pixelHeight,
+        double dpiX,
+        double dpiY,
+        byte[] pbgra32Buffer,
+        int stride)
+    {
+        if (visual is null || pbgra32Buffer is null || pixelWidth <= 0 || pixelHeight <= 0 || stride < pixelWidth * 4)
+        {
+            return false;
+        }
+
+        IPortableVisualBitmapRenderer? renderer;
+        lock (SyncRoot)
+        {
+            renderer = VisualBitmapRenderer;
+        }
+
+        return renderer is not null &&
+               renderer.TryRenderVisualToBitmap(visual, pixelWidth, pixelHeight, dpiX, dpiY, pbgra32Buffer, stride);
     }
 
     private static void OnDisplayMetricsSourceChanged(object? sender, EventArgs e)
@@ -1542,6 +1589,33 @@ public static partial class PortableWpfServiceRegistry
             if (removed)
             {
                 DisplayMetricsChanged?.Invoke(source, EventArgs.Empty);
+            }
+        }
+    }
+
+    private sealed class VisualBitmapRendererRegistration : IDisposable
+    {
+        private IPortableVisualBitmapRenderer? _renderer;
+
+        public VisualBitmapRendererRegistration(IPortableVisualBitmapRenderer renderer)
+        {
+            _renderer = renderer;
+        }
+
+        public void Dispose()
+        {
+            IPortableVisualBitmapRenderer? renderer = Interlocked.Exchange(ref _renderer, null);
+            if (renderer is null)
+            {
+                return;
+            }
+
+            lock (SyncRoot)
+            {
+                if (ReferenceEquals(VisualBitmapRenderer, renderer))
+                {
+                    VisualBitmapRenderer = null;
+                }
             }
         }
     }

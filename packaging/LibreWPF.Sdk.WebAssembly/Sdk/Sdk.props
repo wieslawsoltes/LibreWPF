@@ -1,4 +1,6 @@
 <Project>
+  <Import Project="$(MSBuildThisFileDirectory)LibreWPF.Sdk.Version.props"
+          Condition="Exists('$(MSBuildThisFileDirectory)LibreWPF.Sdk.Version.props')" />
   <PropertyGroup>
     <_ProGpuWpfSdkImported>true</_ProGpuWpfSdkImported>
     <TargetFramework Condition="'$(TargetFramework)' == ''">net10.0-browser</TargetFramework>
@@ -24,7 +26,9 @@
     <ProGpuWpfOpenFontSharpVersion Condition="'$(ProGpuWpfOpenFontSharpVersion)' == ''">1.0.0</ProGpuWpfOpenFontSharpVersion>
     <ProGpuWpfStbImageSharpVersion Condition="'$(ProGpuWpfStbImageSharpVersion)' == ''">2.30.15</ProGpuWpfStbImageSharpVersion>
     <ProGpuWpfEnableWin32CompatShim>false</ProGpuWpfEnableWin32CompatShim>
+    <ProGpuWpfSdkVersion Condition="'$(ProGpuWpfSdkVersion)' == '' And '$(_LibreWpfSdkPackageVersion)' != ''">$(_LibreWpfSdkPackageVersion)</ProGpuWpfSdkVersion>
     <ProGpuWpfSdkVersion Condition="'$(ProGpuWpfSdkVersion)' == ''">0.1.0-preview.74</ProGpuWpfSdkVersion>
+    <ProGpuPackageVersion Condition="'$(ProGpuPackageVersion)' == '' And '$(_LibreWpfSdkProGpuPackageVersion)' != ''">$(_LibreWpfSdkProGpuPackageVersion)</ProGpuPackageVersion>
     <ProGpuPackageVersion Condition="'$(ProGpuPackageVersion)' == ''">0.1.0-preview.74</ProGpuPackageVersion>
     <ProGpuWpfReferenceMode Condition="'$(ProGpuWpfReferenceMode)' == '' And ('$(ProGpuWpfManagedReferenceRoot)' != '' Or '$(ProGpuReferenceRoot)' != '')">LocalArtifacts</ProGpuWpfReferenceMode>
     <ProGpuWpfReferenceMode Condition="'$(ProGpuWpfReferenceMode)' == ''">Package</ProGpuWpfReferenceMode>

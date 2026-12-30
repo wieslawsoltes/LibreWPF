@@ -138,55 +138,67 @@ public sealed class FerroWpfExternalHostSession : IDisposable
         => PrimaryWindow?.TriggerHapticFeedback(actionCode, feedbackType);
 
     public void InjectPointerMove(float x, float y, uint modifiers = 0u)
-        => InjectSingle(new FerroHostEventRecord
+    {
+        ResolvePointerTarget(x, y, out ulong winHandle, out float lx, out float ly);
+        InjectSingle(new FerroHostEventRecord
         {
             Kind = FerroHostEventKind.PointerMoved,
-            Window = PrimaryWindow?.NativeWindow?.Handle ?? 0UL,
-            F32_0 = x,
-            F32_1 = y,
+            Window = winHandle,
+            F32_0 = lx,
+            F32_1 = ly,
             Flags = modifiers,
         });
+    }
 
     public void InjectPointerButton(float x, float y, int buttonCode, bool pressed, uint modifiers = 0u)
-        => InjectSingle(new FerroHostEventRecord
+    {
+        ResolvePointerTarget(x, y, out ulong winHandle, out float lx, out float ly);
+        InjectSingle(new FerroHostEventRecord
         {
             Kind = FerroHostEventKind.PointerButton,
-            Window = PrimaryWindow?.NativeWindow?.Handle ?? 0UL,
-            F32_0 = x,
-            F32_1 = y,
+            Window = winHandle,
+            F32_0 = lx,
+            F32_1 = ly,
             I32_0 = buttonCode,
             Flags = (pressed ? 1u : 0u) | ((modifiers & 0x3Fu) << 4),
         });
+    }
 
     public void InjectTouch(float x, float y, uint phase, ulong pointerId = 1UL, uint modifiers = 0u)
-        => InjectSingle(new FerroHostEventRecord
+    {
+        ResolvePointerTarget(x, y, out ulong winHandle, out float lx, out float ly);
+        InjectSingle(new FerroHostEventRecord
         {
             Kind = FerroHostEventKind.Touch,
-            Window = PrimaryWindow?.NativeWindow?.Handle ?? 0UL,
-            F32_0 = x,
-            F32_1 = y,
+            Window = winHandle,
+            F32_0 = lx,
+            F32_1 = ly,
             F32_2 = 1f,
             U64_0 = pointerId,
             Flags = (phase & 0x0Fu) | ((modifiers & 0x3Fu) << 4),
         });
+    }
 
     public void InjectPointerWheel(float x, float y, float dx, float dy, uint modifiers = 0u)
-        => InjectSingle(new FerroHostEventRecord
+    {
+        ResolvePointerTarget(x, y, out ulong winHandle, out float lx, out float ly);
+        InjectSingle(new FerroHostEventRecord
         {
             Kind = FerroHostEventKind.PointerWheel,
-            Window = PrimaryWindow?.NativeWindow?.Handle ?? 0UL,
-            F32_0 = x,
-            F32_1 = y,
+            Window = winHandle,
+            F32_0 = lx,
+            F32_1 = ly,
             F32_2 = dx,
             F32_3 = dy,
             Flags = modifiers,
         });
+    }
 
     public void InjectKey(int ferroKey, bool pressed, uint modifiers = 0u)
         => InjectSingle(new FerroHostEventRecord
         {
             Kind = FerroHostEventKind.Key,
-            Window = PrimaryWindow?.NativeWindow?.Handle ?? 0UL,
+            Window = ResolveActiveWindowHandle(),
             I32_0 = ferroKey,
             I32_1 = ferroKey,
             Flags = (pressed ? 1u : 0u) | ((modifiers & 0x3Fu) << 4),
@@ -199,7 +211,7 @@ public sealed class FerroWpfExternalHostSession : IDisposable
             return;
         }
 
-        ulong winHandle = PrimaryWindow?.NativeWindow?.Handle ?? 0UL;
+        ulong winHandle = ResolveActiveWindowHandle();
         Span<byte> chunk = stackalloc byte[28];
         Span<byte> runeBytes = stackalloc byte[4];
         int chunkLen = 0;
@@ -258,6 +270,26 @@ public sealed class FerroWpfExternalHostSession : IDisposable
             Flags = phase,
             F32_0 = progress,
         });
+
+    private void ResolvePointerTarget(float x, float y, out ulong winHandle, out float localX, out float localY)
+    {
+        if (_provider.ActivePortableServices?.WindowActivation.TryResolvePointerTarget(x, y, out FerroWpfWindowHost? host, out localX, out localY) == true &&
+            host is not null)
+        {
+            winHandle = host.NativeWindow?.Handle ?? host.HostWindowId;
+            return;
+        }
+
+        localX = x;
+        localY = y;
+        winHandle = PrimaryWindow?.NativeWindow?.Handle ?? PrimaryWindow?.HostWindowId ?? 0UL;
+    }
+
+    private ulong ResolveActiveWindowHandle()
+    {
+        FerroWpfWindowHost? active = _provider.ActivePortableServices?.WindowActivation.ActiveInputHost ?? PrimaryWindow;
+        return active?.NativeWindow?.Handle ?? active?.HostWindowId ?? 0UL;
+    }
 
     private void InjectSingle(FerroHostEventRecord record)
     {

@@ -300,7 +300,7 @@ namespace System.Windows.Data
 
                 // Doesn't matter if the doc is set programmatically or from inline,
                 // here we create a new collection for it and make it active.
-                if (IsAsynchronous && doc != null)
+                if (IsAsynchronous && !OperatingSystem.IsBrowser() && doc != null)
                 {
                     // process node collection on a worker thread ?
                     ThreadPool.QueueUserWorkItem(new WaitCallback(BuildNodeCollectionAsynch),
@@ -369,7 +369,7 @@ namespace System.Windows.Data
             }
 
             // load it on a worker thread ?
-            if (IsAsynchronous)
+            if (IsAsynchronous && !OperatingSystem.IsBrowser())
                 ThreadPool.QueueUserWorkItem(new WaitCallback(CreateDocFromExternalSourceAsynch),
                                              request);
             else
@@ -413,7 +413,7 @@ namespace System.Windows.Data
             if ((_source == null) && (_domSetDocument == null) && _tryInlineDoc)
             {
                 // load it on a worker thread ?
-                if (IsAsynchronous)
+                if (IsAsynchronous && !OperatingSystem.IsBrowser())
                 {
                     _waitForInlineDoc = new ManualResetEvent(false); // tells serializer to wait until _document is ready
                     ThreadPool.QueueUserWorkItem(new WaitCallback(CreateDocFromInlineXmlAsync),

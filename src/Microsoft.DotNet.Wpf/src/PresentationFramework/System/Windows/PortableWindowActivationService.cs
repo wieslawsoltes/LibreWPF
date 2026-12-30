@@ -363,6 +363,11 @@ namespace System.Windows
             }
 
             window.HandleActivate(isActive);
+
+            if (isActive)
+            {
+                CommandManager.InvalidateRequerySuggested();
+            }
         }
 
         private static void NotifyPortableInputProvidersDeactivated(Window window)

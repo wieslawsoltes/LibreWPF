@@ -456,6 +456,35 @@ public interface ILibreWpfResourceResolver
         fontHandle = 0UL;
         return false;
     }
+
+    /// <summary>
+    /// Uploads or replaces a dynamic straight-RGBA8 bitmap owned by <paramref name="ownerKey"/>
+    /// (such as a rasterized <c>Viewport3D</c> or live <c>MediaElement</c> frame), retiring any
+    /// previous native bitmap for the same owner after frame completion.
+    /// </summary>
+    bool TryUploadDynamicRgba(
+        object ownerKey,
+        uint width,
+        uint height,
+        ReadOnlySpan<byte> rgba8,
+        out ulong bitmapHandle)
+    {
+        bitmapHandle = 0UL;
+        return false;
+    }
+
+    /// <summary>
+    /// Renders a WPF <c>Visual</c> subtree offscreen into a straight-RGBA8 pixel buffer
+    /// (used for <c>VisualBrush</c> 3D material textures and <c>RenderTargetBitmap</c>).
+    /// </summary>
+    bool TryRenderVisualToRgba(
+        object visual,
+        uint width,
+        uint height,
+        Span<byte> rgba8)
+    {
+        return false;
+    }
 }
 
 /// <summary>

@@ -1,3 +1,4 @@
+#nullable enable
 namespace ProGPU.Wpf.Sdk;
 
 internal static class ProGpuWpfSdkPortableBootstrap
@@ -165,6 +166,7 @@ internal static class ProGpuWpfSdkPortableBootstrap
         if (global::System.OperatingSystem.IsBrowser())
         {
             ExtractBrowserBundledFonts();
+            ExtractBrowserBundledContent();
         }
         bool isExternalPumpedHost = global::System.OperatingSystem.IsAndroid()
             || global::System.OperatingSystem.IsIOS()
@@ -247,6 +249,66 @@ internal static class ProGpuWpfSdkPortableBootstrap
         {
         }
     }
+
+    [global::System.Runtime.CompilerServices.MethodImpl(global::System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    private static void ExtractBrowserBundledContent()
+    {
+        try
+        {
+            const string prefix = "LibreWPF.VfsContent.";
+            global::System.Reflection.Assembly asm = typeof(ProGpuWpfSdkPortableBootstrap).Assembly;
+            string[] names = asm.GetManifestResourceNames();
+            if (names.Length == 0)
+            {
+                return;
+            }
+
+            string baseDir = global::System.Environment.CurrentDirectory;
+            if (string.IsNullOrEmpty(baseDir))
+            {
+                baseDir = "/";
+            }
+
+            for (int i = 0; i < names.Length; i++)
+            {
+                string resName = names[i];
+                if (!resName.StartsWith(prefix, global::System.StringComparison.Ordinal))
+                {
+                    continue;
+                }
+
+                string relPath = resName.Substring(prefix.Length).TrimStart('/', '\\');
+                if (string.IsNullOrEmpty(relPath))
+                {
+                    continue;
+                }
+
+                string destPath = global::System.IO.Path.Combine(baseDir, relPath.Replace('\\', '/'));
+                string? destDir = global::System.IO.Path.GetDirectoryName(destPath);
+                if (!string.IsNullOrEmpty(destDir))
+                {
+                    global::System.IO.Directory.CreateDirectory(destDir);
+                }
+
+                if (global::System.IO.File.Exists(destPath) && new global::System.IO.FileInfo(destPath).Length > 0)
+                {
+                    continue;
+                }
+
+                using global::System.IO.Stream? src = asm.GetManifestResourceStream(resName);
+                if (src is null)
+                {
+                    continue;
+                }
+
+                using global::System.IO.FileStream dst = global::System.IO.File.Create(destPath);
+                src.CopyTo(dst);
+            }
+        }
+        catch
+        {
+        }
+    }
 #endif
 
     [global::System.Runtime.CompilerServices.MethodImpl(global::System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
@@ -279,6 +341,66 @@ internal static class ProGpuWpfSdkPortableBootstrap
                 }
 
                 string destPath = global::System.IO.Path.Combine(targetDir, fileName);
+                if (global::System.IO.File.Exists(destPath) && new global::System.IO.FileInfo(destPath).Length > 0)
+                {
+                    continue;
+                }
+
+                using global::System.IO.Stream? src = asm.GetManifestResourceStream(resName);
+                if (src is null)
+                {
+                    continue;
+                }
+
+                using global::System.IO.FileStream dst = global::System.IO.File.Create(destPath);
+                src.CopyTo(dst);
+            }
+        }
+        catch
+        {
+        }
+    }
+
+    [global::System.Runtime.CompilerServices.MethodImpl(global::System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    private static void ExtractBrowserBundledContent()
+    {
+        try
+        {
+            const string prefix = "LibreWPF.VfsContent.";
+            global::System.Reflection.Assembly asm = typeof(ProGpuWpfSdkPortableBootstrap).Assembly;
+            string[] names = asm.GetManifestResourceNames();
+            if (names.Length == 0)
+            {
+                return;
+            }
+
+            string baseDir = global::System.Environment.CurrentDirectory;
+            if (string.IsNullOrEmpty(baseDir))
+            {
+                baseDir = "/";
+            }
+
+            for (int i = 0; i < names.Length; i++)
+            {
+                string resName = names[i];
+                if (!resName.StartsWith(prefix, global::System.StringComparison.Ordinal))
+                {
+                    continue;
+                }
+
+                string relPath = resName.Substring(prefix.Length).TrimStart('/', '\\');
+                if (string.IsNullOrEmpty(relPath))
+                {
+                    continue;
+                }
+
+                string destPath = global::System.IO.Path.Combine(baseDir, relPath.Replace('\\', '/'));
+                string? destDir = global::System.IO.Path.GetDirectoryName(destPath);
+                if (!string.IsNullOrEmpty(destDir))
+                {
+                    global::System.IO.Directory.CreateDirectory(destDir);
+                }
+
                 if (global::System.IO.File.Exists(destPath) && new global::System.IO.FileInfo(destPath).Length > 0)
                 {
                     continue;

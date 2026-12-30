@@ -987,21 +987,23 @@ public static unsafe partial class FerroHostNative
         FerroHostLibraryLoader.EnsureDllImportResolverRegistered();
     }
 
-    [LibraryImport(LibraryName, EntryPoint = "ferro_host_get_api")]
-    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
-    public static partial FerroHostApi* GetApi(uint abiVersion);
+    // Use DllImport with CallingConvention.Cdecl (under DisableRuntimeMarshalling=true)
+    // rather than UnmanagedCallConvAttribute with CallConvs=[typeof(CallConvCdecl)]:
+    // .NET 10 mono-aot-cross hits an sgen-alloc.c:409 assertion when decoding Type[]
+    // custom attribute arguments on UnmanagedCallConvAttribute during browser-wasm AOT.
+#pragma warning disable SYSLIB1054
+    [DllImport(LibraryName, CallingConvention = CallingConvention.Cdecl, EntryPoint = "ferro_host_get_api")]
+    public static extern FerroHostApi* GetApi(uint abiVersion);
 
-    [LibraryImport(LibraryName, EntryPoint = "ferro_host_capabilities")]
-    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
-    public static partial ulong Capabilities();
+    [DllImport(LibraryName, CallingConvention = CallingConvention.Cdecl, EntryPoint = "ferro_host_capabilities")]
+    public static extern ulong Capabilities();
 
-    [LibraryImport(LibraryName, EntryPoint = "ferro_host_release_any")]
-    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
-    public static partial void ReleaseAny(ulong handle);
+    [DllImport(LibraryName, CallingConvention = CallingConvention.Cdecl, EntryPoint = "ferro_host_release_any")]
+    public static extern void ReleaseAny(ulong handle);
 
-    [LibraryImport(LibraryName, EntryPoint = "ferro_host_last_error_utf8")]
-    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
-    public static partial uint LastErrorUtf8(byte* outBuf, uint capacity);
+    [DllImport(LibraryName, CallingConvention = CallingConvention.Cdecl, EntryPoint = "ferro_host_last_error_utf8")]
+    public static extern uint LastErrorUtf8(byte* outBuf, uint capacity);
+#pragma warning restore SYSLIB1054
 
     /// <summary>
     /// Static-linked Apple (<c>__Internal</c>) bootstrap entry point for iOS / MacCatalyst

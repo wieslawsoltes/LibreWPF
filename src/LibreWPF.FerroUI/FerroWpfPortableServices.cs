@@ -25,6 +25,7 @@ public sealed class FerroWpfPortableServices : IDisposable
     private readonly FerroGeometryOperationsService _geometryOperations;
     private readonly FerroPopupService _popupService;
     private readonly FerroWindowActivationBridge _windowActivation;
+    private readonly FerroVisualBitmapRenderer _visualBitmapRenderer;
     private bool _clipboardHooked;
     private bool _fileDialogHooked;
     private bool _disposed;
@@ -39,6 +40,7 @@ public sealed class FerroWpfPortableServices : IDisposable
         _geometryOperations = new FerroGeometryOperationsService(provider);
         _popupService = new FerroPopupService(provider, _displayMetrics);
         _windowActivation = new FerroWindowActivationBridge(provider, _popupService);
+        _visualBitmapRenderer = new FerroVisualBitmapRenderer(provider);
     }
 
     public FerroDisplayMetricsSource DisplayMetrics => _displayMetrics;
@@ -75,6 +77,9 @@ public sealed class FerroWpfPortableServices : IDisposable
         // 3. Geometry Operations (ensure default + register override)
         PortableWpfServiceRegistry.EnsureGeometryOperations(_geometryOperations);
         _registrations.Add(PortableWpfServiceRegistry.RegisterGeometryOperations(_geometryOperations));
+
+        // 3b. Offscreen Visual-to-Bitmap Renderer (RenderTargetBitmap)
+        _registrations.Add(PortableWpfServiceRegistry.RegisterVisualBitmapRenderer(_visualBitmapRenderer));
 
         // 4. Popup Service Coordination
         _registrations.Add(PortableWpfServiceRegistry.RegisterPopupService(_popupService));
@@ -2099,6 +2104,7 @@ public sealed class FerroWindowActivationBridge : IDisposable
         if (host.RootVisual is { } rv)
         {
             _popupService.CollectVisibleOverlays(_overlayScratch);
+            AppendSecondaryWindowOverlays(host, _overlayScratch);
             if (_overlayScratch.Count > 0)
             {
                 target.SyncVisualTree(rv, CollectionsMarshal.AsSpan(_overlayScratch));
@@ -2255,9 +2261,18 @@ public sealed class FerroWindowActivationBridge : IDisposable
             try
             {
                 ILibreWpfCompositionTarget createdTarget = _provider.CreateCompositionTarget(host);
-                if (options.TransparentFramebuffer && createdTarget is FerroWpfCompositionTarget ferroTarget)
+                if (createdTarget is FerroWpfCompositionTarget ferroTarget)
                 {
-                    ferroTarget.SetClearColor(0x00000000u);
+                    if (options.TransparentFramebuffer)
+                    {
+                        ferroTarget.SetClearColor(0x00000000u);
+                    }
+                    else if (IsExternalPumped)
+                    {
+                        // Soft neutral light slate backdrop for single-surface browser/mobile viewports
+                        // so fixed-size / SizeToContent windows don't float over harsh pure black.
+                        ferroTarget.SetClearColor(0xF1F5F9FFu);
+                    }
                 }
             }
             catch (FerroHostException)
@@ -2346,18 +2361,140 @@ public sealed class FerroWindowActivationBridge : IDisposable
                 PortableWpfServiceKey.PresentationFramework,
                 out IPortableWindowActivationServiceRegistrar activationService))
         {
+            if (IsExternalPumped)
+            {
+                activationService.TrySetActivationState(host.SourceWindow, true);
+            }
             TryFlushDispatcherSafe(activationService, host.SourceWindow, "Loaded", TimeSpan.FromMilliseconds(250));
+            TryFlushDispatcherSafe(activationService, host.SourceWindow, "Background", TimeSpan.FromMilliseconds(100));
+            TryFlushDispatcherSafe(activationService, host.SourceWindow, "ApplicationIdle", TimeSpan.FromMilliseconds(100));
             TryFlushDispatcherSafe(activationService, host.SourceWindow, "Render", TimeSpan.FromMilliseconds(250));
         }
 
+        if (IsExternalPumped)
+        {
+            FerroWpfWindowHost? primary = PrimaryHost;
+            if (primary is not null && !ReferenceEquals(primary, host))
+            {
+                primary.MarkRenderDirty();
+            }
+        }
         host.MarkRenderDirty();
     }
 
-    private static void HideWindow(FerroWpfWindowHost host)
+    private void HideWindow(FerroWpfWindowHost host)
     {
         if (host.IsDisposed) return;
         host.Hide();
         host.PresentationSource?.DispatchHwndSourceHook(WmShowWindow, IntPtr.Zero, IntPtr.Zero, out _, out _);
+        if (IsExternalPumped)
+        {
+            PrimaryHost?.MarkRenderDirty();
+        }
+    }
+
+    public FerroWpfWindowHost? ActiveInputHost
+    {
+        get
+        {
+            lock (_gate)
+            {
+                for (int i = _orderedHosts.Count - 1; i >= 0; i--)
+                {
+                    FerroWpfWindowHost candidate = _orderedHosts[i];
+                    if (!candidate.IsDisposed && candidate.IsVisible)
+                    {
+                        return candidate;
+                    }
+                }
+            }
+            return PrimaryHost;
+        }
+    }
+
+    internal bool TryResolvePointerTarget(
+        float x,
+        float y,
+        out FerroWpfWindowHost? targetHost,
+        out float localX,
+        out float localY)
+    {
+        FerroWpfWindowHost? primary = PrimaryHost;
+        targetHost = primary;
+        localX = x;
+        localY = y;
+        if (primary is null || !IsExternalPumped)
+        {
+            return primary is not null;
+        }
+
+        lock (_gate)
+        {
+            for (int i = _orderedHosts.Count - 1; i >= 0; i--)
+            {
+                FerroWpfWindowHost h = _orderedHosts[i];
+                if (h.IsDisposed || !h.IsVisible || ReferenceEquals(h, primary) || h.RootVisual is null)
+                {
+                    continue;
+                }
+                ComputeSecondaryWindowOverlayOrigin(primary, h, out float ox, out float oy);
+                float hw = (float)Math.Max(1.0, h.Width);
+                float hh = (float)Math.Max(1.0, h.Height);
+                if (x >= ox && x <= ox + hw && y >= oy && y <= oy + hh)
+                {
+                    targetHost = h;
+                    localX = x - ox;
+                    localY = y - oy;
+                    return true;
+                }
+            }
+        }
+        return true;
+    }
+
+    private void AppendSecondaryWindowOverlays(FerroWpfWindowHost primaryHost, List<PortableOverlayVisual> destination)
+    {
+        if (!IsExternalPumped)
+        {
+            return;
+        }
+
+        lock (_gate)
+        {
+            for (int i = 0; i < _orderedHosts.Count; i++)
+            {
+                FerroWpfWindowHost h = _orderedHosts[i];
+                if (h.IsDisposed || !h.IsVisible || ReferenceEquals(h, primaryHost) || h.RootVisual is not { } rv)
+                {
+                    continue;
+                }
+                ComputeSecondaryWindowOverlayOrigin(primaryHost, h, out float ox, out float oy);
+                destination.Add(new PortableOverlayVisual(rv, ox, oy, IsHitTestVisible: true));
+            }
+        }
+    }
+
+    private static void ComputeSecondaryWindowOverlayOrigin(
+        FerroWpfWindowHost primary,
+        FerroWpfWindowHost secondary,
+        out float ox,
+        out float oy)
+    {
+        double pw = Math.Max(1.0, primary.Width);
+        double ph = Math.Max(1.0, primary.Height);
+        double sw = Math.Max(1.0, secondary.Width);
+        double sh = Math.Max(1.0, secondary.Height);
+
+        if (secondary.PosX != 0 || secondary.PosY != 0)
+        {
+            ox = (float)Math.Clamp(secondary.PosX, 0.0, Math.Max(0.0, pw - Math.Min(sw, pw)));
+            oy = (float)Math.Clamp(secondary.PosY, 0.0, Math.Max(0.0, ph - Math.Min(sh, ph)));
+        }
+        else
+        {
+            ox = (float)Math.Max(0.0, (pw - sw) * 0.5);
+            oy = (float)Math.Max(0.0, (ph - sh) * 0.5);
+        }
     }
 
     public FerroWpfWindowHost? PrimaryHost
@@ -2489,9 +2626,11 @@ public sealed class FerroWindowActivationBridge : IDisposable
                 TryFlushDispatcherSafe(activationService, primaryHost.SourceWindow, "Render", null);
                 TryFlushDispatcherSafe(activationService, primaryHost.SourceWindow, "Background", BackgroundFlushTimeout);
                 int nowIdleTick = Environment.TickCount;
+                int elapsedIdleMs = unchecked(nowIdleTick - _stepLastIdleFlushTick);
                 bool idleFlag = Interlocked.Exchange(ref _idleWorkPending, 0) != 0;
                 if (idleFlag ||
-                    (!anyRenderDirty && unchecked(nowIdleTick - _stepLastIdleFlushTick) >= 16))
+                    (!anyRenderDirty && elapsedIdleMs >= 16) ||
+                    elapsedIdleMs >= 64)
                 {
                     _stepLastIdleFlushTick = nowIdleTick;
                     TryFlushDispatcherSafe(activationService, primaryHost.SourceWindow, "ApplicationIdle", IdleFlushTimeout);
@@ -2522,11 +2661,32 @@ public sealed class FerroWindowActivationBridge : IDisposable
 
         bool tracePerf = s_tracePerf;
         _popupService.CollectVisibleOverlays(_overlayScratch);
+        AppendSecondaryWindowOverlays(primaryHost, _overlayScratch);
         CopyHostsInto(_hostScratch);
+        bool anySecondaryDirty = false;
+        if (IsExternalPumped)
+        {
+            for (int i = 0; i < _hostScratch.Count; i++)
+            {
+                FerroWpfWindowHost h = _hostScratch[i];
+                if (!ReferenceEquals(h, primaryHost) && !h.IsDisposed && h.IsVisible && h.ConsumeRenderDirty())
+                {
+                    anySecondaryDirty = true;
+                }
+            }
+            if (anySecondaryDirty)
+            {
+                primaryHost.MarkRenderDirty();
+            }
+        }
         for (int i = 0; i < _hostScratch.Count; i++)
         {
             FerroWpfWindowHost h = _hostScratch[i];
             if (h.IsDisposed || !h.IsVisible)
+            {
+                continue;
+            }
+            if (IsExternalPumped && !ReferenceEquals(h, primaryHost))
             {
                 continue;
             }
@@ -2630,6 +2790,10 @@ public sealed class FerroWindowActivationBridge : IDisposable
         }
 
         host.Dispose();
+        if (IsExternalPumped)
+        {
+            PrimaryHost?.MarkRenderDirty();
+        }
     }
 
     public void Dispose()
@@ -2651,6 +2815,109 @@ public sealed class FerroWindowActivationBridge : IDisposable
         for (int i = 0; i < hosts.Length; i++)
         {
             hosts[i].Dispose();
+        }
+    }
+}
+
+internal sealed class FerroVisualBitmapRenderer : IPortableVisualBitmapRenderer
+{
+    private readonly FerroWpfBackendProvider _provider;
+
+    public FerroVisualBitmapRenderer(FerroWpfBackendProvider provider)
+    {
+        _provider = provider ?? throw new ArgumentNullException(nameof(provider));
+    }
+
+    public bool TryRenderVisualToBitmap(
+        object visual,
+        int pixelWidth,
+        int pixelHeight,
+        double dpiX,
+        double dpiY,
+        byte[] pbgra32Buffer,
+        int stride)
+    {
+        if (visual is null || pbgra32Buffer is null || pixelWidth <= 0 || pixelHeight <= 0 || stride < pixelWidth * 4)
+        {
+            return false;
+        }
+        if (!_provider.IsAvailable)
+        {
+            return false;
+        }
+
+        float scale = double.IsFinite(dpiX) && dpiX > 0 ? (float)(dpiX / 96.0) : 1f;
+        try
+        {
+            using ILibreWpfCompositionTarget target = _provider.CreateOffscreenCompositionTarget(
+                (uint)pixelWidth,
+                (uint)pixelHeight,
+                scale);
+            target.DrawingSink.SetClearColor(0u);
+            target.SyncVisualTree(visual);
+            target.SubmitAndRender(0.0);
+
+            int rgbaLen = checked(pixelWidth * pixelHeight * 4);
+            byte[] rgba = System.Buffers.ArrayPool<byte>.Shared.Rent(rgbaLen);
+            try
+            {
+                if (!target.TryReadPixelsRgba(rgba.AsSpan(0, rgbaLen), out uint rw, out uint rh, out uint rStride) ||
+                    rw == 0u || rh == 0u)
+                {
+                    return false;
+                }
+
+                int copyW = Math.Min(pixelWidth, (int)rw);
+                int copyH = Math.Min(pixelHeight, (int)rh);
+                int srcStride = (int)Math.Max(rStride, rw * 4u);
+
+                // Convert straight RGBA8 -> WPF premultiplied PBGRA32
+                for (int y = 0; y < copyH; y++)
+                {
+                    int sr = y * srcStride;
+                    int dr = y * stride;
+                    for (int x = 0; x < copyW; x++)
+                    {
+                        int si = sr + x * 4;
+                        int di = dr + x * 4;
+                        byte r = rgba[si + 0];
+                        byte g = rgba[si + 1];
+                        byte b = rgba[si + 2];
+                        byte a = rgba[si + 3];
+                        if (a == 255)
+                        {
+                            pbgra32Buffer[di + 0] = b;
+                            pbgra32Buffer[di + 1] = g;
+                            pbgra32Buffer[di + 2] = r;
+                            pbgra32Buffer[di + 3] = 255;
+                        }
+                        else if (a == 0)
+                        {
+                            pbgra32Buffer[di + 0] = 0;
+                            pbgra32Buffer[di + 1] = 0;
+                            pbgra32Buffer[di + 2] = 0;
+                            pbgra32Buffer[di + 3] = 0;
+                        }
+                        else
+                        {
+                            pbgra32Buffer[di + 0] = (byte)((b * a + 127) / 255);
+                            pbgra32Buffer[di + 1] = (byte)((g * a + 127) / 255);
+                            pbgra32Buffer[di + 2] = (byte)((r * a + 127) / 255);
+                            pbgra32Buffer[di + 3] = a;
+                        }
+                    }
+                }
+
+                return true;
+            }
+            finally
+            {
+                System.Buffers.ArrayPool<byte>.Shared.Return(rgba);
+            }
+        }
+        catch (FerroHostException)
+        {
+            return false;
         }
     }
 }

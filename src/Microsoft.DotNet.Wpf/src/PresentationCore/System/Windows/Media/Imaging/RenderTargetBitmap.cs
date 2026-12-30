@@ -3,6 +3,7 @@
 
 using MS.Internal;
 using MS.Win32.PresentationCore;
+using ProGPU.Wpf.Interop;
 using System.Windows.Media.Composition;
 
 namespace System.Windows.Media.Imaging
@@ -94,6 +95,21 @@ namespace System.Windows.Media.Imaging
             _dpiY = sourceBitmap._dpiY;
             _format = sourceBitmap._format;
 
+            if (UsesPortablePixelStorage)
+            {
+                int stride = checked(_pixelWidth * 4);
+                byte[] copy = new byte[checked(stride * _pixelHeight)];
+                if (sourceBitmap._managedPixelBuffer != null)
+                {
+                    int len = Math.Min(copy.Length, sourceBitmap._managedPixelBuffer.Length);
+                    Buffer.BlockCopy(sourceBitmap._managedPixelBuffer, 0, copy, 0, len);
+                }
+                InitializeManagedPixelBuffer(_pixelWidth, _pixelHeight, _dpiX, _dpiY, _format, null, copy, stride);
+                CreationCompleted = true;
+                _bitmapInit.EndInit();
+                return;
+            }
+
             //
             // In order to make a deep clone we need to
             // create a new bitmap with the contents of the
@@ -180,6 +196,28 @@ namespace System.Windows.Media.Imaging
         /// </summary>
         public void Render(Visual visual)
         {
+            ArgumentNullException.ThrowIfNull(visual);
+
+            if (UsesPortablePixelStorage || _managedPixelBuffer != null)
+            {
+                WritePreamble();
+                if (_managedPixelBuffer != null && _pixelWidth > 0 && _pixelHeight > 0)
+                {
+                    int stride = checked(_pixelWidth * 4);
+                    PortableWpfServiceRegistry.TryRenderVisualToBitmap(
+                        visual,
+                        _pixelWidth,
+                        _pixelHeight,
+                        _dpiX,
+                        _dpiY,
+                        _managedPixelBuffer,
+                        stride);
+                }
+                RenderTargetContentsChanged();
+                WritePostscript();
+                return;
+            }
+
             BitmapVisualManager bmv = new BitmapVisualManager(this);
             bmv.Render(visual); // Render indirectly calls RenderTargetContentsChanged();
         }
@@ -189,6 +227,18 @@ namespace System.Windows.Media.Imaging
         /// </summary>
         public void Clear()
         {
+            if (UsesPortablePixelStorage || _managedPixelBuffer != null)
+            {
+                WritePreamble();
+                if (_managedPixelBuffer != null)
+                {
+                    Array.Clear(_managedPixelBuffer, 0, _managedPixelBuffer.Length);
+                }
+                RenderTargetContentsChanged();
+                WritePostscript();
+                return;
+            }
+
             HRESULT.Check(MILRenderTargetBitmap.Clear(_renderTargetBitmap));
             RenderTargetContentsChanged();
         }
@@ -216,8 +266,11 @@ namespace System.Windows.Media.Imaging
             _convertedDUCEPtr?.Close();
             _convertedDUCEPtr = null;
 
-            // Register for update in the next render pass
-            RegisterForAsyncUpdateResource();
+            if (!UsesPortablePixelStorage)
+            {
+                // Register for update in the next render pass
+                RegisterForAsyncUpdateResource();
+            }
             FireChanged();
         }
 
@@ -226,6 +279,16 @@ namespace System.Windows.Media.Imaging
         ///
         internal override void FinalizeCreation()
         {
+            if (UsesPortablePixelStorage)
+            {
+                int stride = checked(_pixelWidth * 4);
+                byte[] buffer = new byte[checked(stride * _pixelHeight)];
+                InitializeManagedPixelBuffer(_pixelWidth, _pixelHeight, _dpiX, _dpiY, _format, null, buffer, stride);
+                CreationCompleted = true;
+                UpdateCachedSettings();
+                return;
+            }
+
             try
             {
                 using (FactoryMaker myFactory = new FactoryMaker())
