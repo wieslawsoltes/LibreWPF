@@ -31,7 +31,8 @@ internal static class ProGpuWpfSdkPortableBootstrap
 #endif
     }
 
-#if (PROGPU_WPF_USE_LIBREWINFORMS || PROGPU_WPF_BOOTSTRAP_WPF) && !LIBREWPF_BACKEND_FERROUI
+#if PROGPU_WPF_USE_LIBREWINFORMS || PROGPU_WPF_BOOTSTRAP_WPF
+#if !LIBREWPF_BACKEND_FERROUI
     [global::System.Runtime.CompilerServices.MethodImpl(global::System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
     private static void InitializeWindowsForms(bool enableNativeModalSessions)
     {
@@ -45,6 +46,7 @@ internal static class ProGpuWpfSdkPortableBootstrap
         EnableWindowsFormsInterop();
 #endif
     }
+#endif
 #endif
 
 #if PROGPU_WPF_USE_CANONICAL_LIBREWINFORMS && !PROGPU_WPF_BOOTSTRAP_WPF
