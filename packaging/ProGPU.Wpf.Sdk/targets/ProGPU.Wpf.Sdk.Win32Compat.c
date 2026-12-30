@@ -934,11 +934,48 @@ PROGPU_EXPORT progpu_intptr MonitorFromWindow(progpu_intptr window, uint32_t fla
     return 1;
 }
 
+typedef struct progpu_monitor_info
+{
+    uint32_t cb_size;
+    progpu_rect rc_monitor;
+    progpu_rect rc_work;
+    uint32_t dw_flags;
+} progpu_monitor_info;
+
 PROGPU_EXPORT int32_t GetMonitorInfo(progpu_intptr monitor, void* info)
 {
     (void)monitor;
-    (void)info;
+    if (info == 0)
+    {
+        return 0;
+    }
+
+    progpu_monitor_info* mi = (progpu_monitor_info*)info;
+    if (mi->cb_size >= sizeof(progpu_monitor_info) || mi->cb_size == 0)
+    {
+        mi->rc_monitor.left = 0;
+        mi->rc_monitor.top = 0;
+        mi->rc_monitor.right = 1920;
+        mi->rc_monitor.bottom = 1080;
+        mi->rc_work.left = 0;
+        mi->rc_work.top = 0;
+        mi->rc_work.right = 1920;
+        mi->rc_work.bottom = 1040;
+        mi->dw_flags = 1; /* MONITORINFOF_PRIMARY */
+        return 1;
+    }
+
     return 0;
+}
+
+PROGPU_EXPORT int32_t GetMonitorInfoW(progpu_intptr monitor, void* info)
+{
+    return GetMonitorInfo(monitor, info);
+}
+
+PROGPU_EXPORT int32_t GetMonitorInfoA(progpu_intptr monitor, void* info)
+{
+    return GetMonitorInfo(monitor, info);
 }
 
 PROGPU_EXPORT int32_t SendMessage(progpu_intptr window, int32_t message, progpu_intptr w_param, progpu_intptr l_param)
@@ -950,6 +987,16 @@ PROGPU_EXPORT int32_t SendMessage(progpu_intptr window, int32_t message, progpu_
     return 0;
 }
 
+PROGPU_EXPORT progpu_intptr SendMessageW(progpu_intptr window, int32_t message, progpu_intptr w_param, progpu_intptr l_param)
+{
+    return (progpu_intptr)SendMessage(window, message, w_param, l_param);
+}
+
+PROGPU_EXPORT progpu_intptr SendMessageA(progpu_intptr window, int32_t message, progpu_intptr w_param, progpu_intptr l_param)
+{
+    return (progpu_intptr)SendMessage(window, message, w_param, l_param);
+}
+
 PROGPU_EXPORT int32_t PostMessage(progpu_intptr window, int32_t message, progpu_intptr w_param, progpu_intptr l_param)
 {
     (void)window;
@@ -957,6 +1004,16 @@ PROGPU_EXPORT int32_t PostMessage(progpu_intptr window, int32_t message, progpu_
     (void)w_param;
     (void)l_param;
     return 1;
+}
+
+PROGPU_EXPORT int32_t PostMessageW(progpu_intptr window, int32_t message, progpu_intptr w_param, progpu_intptr l_param)
+{
+    return PostMessage(window, message, w_param, l_param);
+}
+
+PROGPU_EXPORT int32_t PostMessageA(progpu_intptr window, int32_t message, progpu_intptr w_param, progpu_intptr l_param)
+{
+    return PostMessage(window, message, w_param, l_param);
 }
 
 PROGPU_EXPORT void NotifyWinEvent(int32_t event_id, progpu_intptr window, int32_t object_id, int32_t child_id)
@@ -1260,15 +1317,24 @@ PROGPU_EXPORT int32_t GetSystemMetrics(int32_t metric)
 {
     switch (metric)
     {
-        case 4:  return 23; /* SM_CYCAPTION */
-        case 30: return 30; /* SM_CXSIZE */
-        case 31: return 18; /* SM_CYSIZE */
-        case 32: return 4;  /* SM_CXSIZEFRAME */
-        case 33: return 4;  /* SM_CYSIZEFRAME */
-        case 45: return 2;  /* SM_CXEDGE */
-        case 46: return 2;  /* SM_CYEDGE */
-        case 49: return 16; /* SM_CXSMICON */
-        case 50: return 16; /* SM_CYSMICON */
+        case 0:  return 1920; /* SM_CXSCREEN */
+        case 1:  return 1080; /* SM_CYSCREEN */
+        case 4:  return 23;   /* SM_CYCAPTION */
+        case 16: return 1920; /* SM_CXFULLSCREEN */
+        case 17: return 1040; /* SM_CYFULLSCREEN */
+        case 30: return 30;   /* SM_CXSIZE */
+        case 31: return 18;   /* SM_CYSIZE */
+        case 32: return 4;    /* SM_CXSIZEFRAME */
+        case 33: return 4;    /* SM_CYSIZEFRAME */
+        case 45: return 2;    /* SM_CXEDGE */
+        case 46: return 2;    /* SM_CYEDGE */
+        case 49: return 16;   /* SM_CXSMICON */
+        case 50: return 16;   /* SM_CYSMICON */
+        case 76: return 0;    /* SM_XVIRTUALSCREEN */
+        case 77: return 0;    /* SM_YVIRTUALSCREEN */
+        case 78: return 1920; /* SM_CXVIRTUALSCREEN */
+        case 79: return 1080; /* SM_CYVIRTUALSCREEN */
+        case 80: return 1;    /* SM_CMONITORS */
         default: return 0;
     }
 }
@@ -1351,9 +1417,29 @@ PROGPU_EXPORT int32_t GetWindowLong(progpu_intptr window, int32_t index)
     return (int32_t)progpu_get_window_long_value(window, index);
 }
 
+PROGPU_EXPORT int32_t GetWindowLongW(progpu_intptr window, int32_t index)
+{
+    return GetWindowLong(window, index);
+}
+
+PROGPU_EXPORT int32_t GetWindowLongA(progpu_intptr window, int32_t index)
+{
+    return GetWindowLong(window, index);
+}
+
 PROGPU_EXPORT progpu_intptr GetWindowLongPtr(progpu_intptr window, int32_t index)
 {
     return progpu_get_window_long_value(window, index);
+}
+
+PROGPU_EXPORT progpu_intptr GetWindowLongPtrW(progpu_intptr window, int32_t index)
+{
+    return GetWindowLongPtr(window, index);
+}
+
+PROGPU_EXPORT progpu_intptr GetWindowLongPtrA(progpu_intptr window, int32_t index)
+{
+    return GetWindowLongPtr(window, index);
 }
 
 PROGPU_EXPORT int32_t SetWindowLong(progpu_intptr window, int32_t index, int32_t value)
@@ -1361,9 +1447,29 @@ PROGPU_EXPORT int32_t SetWindowLong(progpu_intptr window, int32_t index, int32_t
     return (int32_t)progpu_set_window_long_value(window, index, (progpu_intptr)value);
 }
 
+PROGPU_EXPORT int32_t SetWindowLongW(progpu_intptr window, int32_t index, int32_t value)
+{
+    return SetWindowLong(window, index, value);
+}
+
+PROGPU_EXPORT int32_t SetWindowLongA(progpu_intptr window, int32_t index, int32_t value)
+{
+    return SetWindowLong(window, index, value);
+}
+
 PROGPU_EXPORT progpu_intptr SetWindowLongPtr(progpu_intptr window, int32_t index, progpu_intptr value)
 {
     return progpu_set_window_long_value(window, index, value);
+}
+
+PROGPU_EXPORT progpu_intptr SetWindowLongPtrW(progpu_intptr window, int32_t index, progpu_intptr value)
+{
+    return SetWindowLongPtr(window, index, value);
+}
+
+PROGPU_EXPORT progpu_intptr SetWindowLongPtrA(progpu_intptr window, int32_t index, progpu_intptr value)
+{
+    return SetWindowLongPtr(window, index, value);
 }
 
 PROGPU_EXPORT int32_t SetClassLong(progpu_intptr window, int32_t index, int32_t value)
@@ -1388,10 +1494,41 @@ PROGPU_EXPORT int32_t SetWindowRgn(progpu_intptr window, progpu_intptr region, i
     return 1;
 }
 
+typedef struct progpu_window_placement
+{
+    uint32_t length;
+    uint32_t flags;
+    uint32_t show_cmd;
+    progpu_point pt_min_position;
+    progpu_point pt_max_position;
+    progpu_rect rc_normal_position;
+} progpu_window_placement;
+
 PROGPU_EXPORT int32_t GetWindowPlacement(progpu_intptr window, void* placement)
 {
-    (void)window;
-    (void)placement;
+    if (placement == 0)
+    {
+        return 0;
+    }
+
+    progpu_window_placement* wp = (progpu_window_placement*)placement;
+    wp->length = sizeof(progpu_window_placement);
+    wp->flags = 0;
+    wp->show_cmd = 1; /* SW_SHOWNORMAL */
+    wp->pt_min_position.x = -1;
+    wp->pt_min_position.y = -1;
+    wp->pt_max_position.x = -1;
+    wp->pt_max_position.y = -1;
+
+    progpu_window_state* state = progpu_get_window_state(window, 0);
+    int32_t x = state != 0 ? state->x : 0;
+    int32_t y = state != 0 ? state->y : 0;
+    int32_t w = (state != 0 && state->width > 0) ? state->width : 1024;
+    int32_t h = (state != 0 && state->height > 0) ? state->height : 720;
+    wp->rc_normal_position.left = x;
+    wp->rc_normal_position.top = y;
+    wp->rc_normal_position.right = x + w;
+    wp->rc_normal_position.bottom = y + h;
     return 1;
 }
 
@@ -1550,12 +1687,13 @@ PROGPU_EXPORT int32_t DwmDefWindowProc(
     return 0;
 }
 
-PROGPU_EXPORT void DwmSetWindowAttribute(progpu_intptr window, int32_t attribute, void* value, int32_t value_size)
+PROGPU_EXPORT int32_t DwmSetWindowAttribute(progpu_intptr window, int32_t attribute, void* value, int32_t value_size)
 {
     (void)window;
     (void)attribute;
     (void)value;
     (void)value_size;
+    return 0; /* S_OK */
 }
 
 PROGPU_EXPORT int32_t IsThemeActive(void)

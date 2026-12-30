@@ -447,10 +447,32 @@ namespace System.Windows.Baml2006
             {
                 foreach (short assembly in assemblies)
                 {
-                    // Ensure that the assembly is loaded
-                    GetAssembly(assembly);
+                    // Ensure that the assembly is loaded. Speculative XMLNS preloading must not
+                    // fail when optional framework assemblies (WindowsFormsIntegration or pruned
+                    // legacy Win98/XP/Vista themes under LibreWpfThemes=Fluent) are absent.
+                    try
+                    {
+                        GetAssembly(assembly);
+                    }
+                    catch (System.IO.FileNotFoundException ex) when (IsOptionalXmlnsAssemblyName(ex.FileName))
+                    {
+                    }
                 }
             }
+        }
+
+        private static bool IsOptionalXmlnsAssemblyName(string fileName)
+        {
+            if (string.IsNullOrEmpty(fileName))
+            {
+                return false;
+            }
+
+            return fileName.StartsWith("WindowsFormsIntegration", StringComparison.OrdinalIgnoreCase)
+                || fileName.StartsWith("PresentationFramework.Aero", StringComparison.OrdinalIgnoreCase)
+                || fileName.StartsWith("PresentationFramework.Classic", StringComparison.OrdinalIgnoreCase)
+                || fileName.StartsWith("PresentationFramework.Luna", StringComparison.OrdinalIgnoreCase)
+                || fileName.StartsWith("PresentationFramework.Royale", StringComparison.OrdinalIgnoreCase);
         }
 
         private string NormalizeLocalClrNamespace(string xamlNamespace)

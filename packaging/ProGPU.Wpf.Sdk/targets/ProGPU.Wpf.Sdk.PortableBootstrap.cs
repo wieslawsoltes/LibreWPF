@@ -31,7 +31,8 @@ internal static class ProGpuWpfSdkPortableBootstrap
 #endif
     }
 
-#if PROGPU_WPF_USE_LIBREWINFORMS || (PROGPU_WPF_BOOTSTRAP_WPF && !LIBREWPF_BACKEND_FERROUI)
+#if PROGPU_WPF_USE_LIBREWINFORMS || PROGPU_WPF_BOOTSTRAP_WPF
+#if !LIBREWPF_BACKEND_FERROUI
     [global::System.Runtime.CompilerServices.MethodImpl(global::System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
     private static void InitializeWindowsForms(bool enableNativeModalSessions)
     {
@@ -45,6 +46,7 @@ internal static class ProGpuWpfSdkPortableBootstrap
         EnableWindowsFormsInterop();
 #endif
     }
+#endif
 #endif
 
 #if PROGPU_WPF_USE_CANONICAL_LIBREWINFORMS && !PROGPU_WPF_BOOTSTRAP_WPF
@@ -141,7 +143,7 @@ internal static class ProGpuWpfSdkPortableBootstrap
     }
 #endif
 
-#if PROGPU_WPF_BOOTSTRAP_WPF && PROGPU_WPF_USE_LIBREWINFORMS
+#if PROGPU_WPF_BOOTSTRAP_WPF && PROGPU_WPF_USE_LIBREWINFORMS && !LIBREWPF_BACKEND_FERROUI
     [global::System.Runtime.CompilerServices.MethodImpl(global::System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
     private static void EnableWindowsFormsInterop()
         => global::System.Windows.Forms.Integration.WindowsFormsHost.EnableWindowsFormsInterop();
@@ -151,6 +153,19 @@ internal static class ProGpuWpfSdkPortableBootstrap
     [global::System.Runtime.CompilerServices.MethodImpl(global::System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
     private static void InitializeFerroUiWpf()
     {
+        // FerroUI renders into its own compositor target rather than a Win32 DWM Mica surface;
+        // ensure PresentationFramework.Fluent paints opaque WindowBackground on Windows 11.
+        if (!global::System.AppContext.TryGetSwitch("Switch.System.Windows.Appearance.DisableFluentThemeWindowBackdrop", out _))
+        {
+            global::System.AppContext.SetSwitch("Switch.System.Windows.Appearance.DisableFluentThemeWindowBackdrop", true);
+        }
+#if __ANDROID__
+        ExtractAndroidBundledFonts();
+#endif
+        if (global::System.OperatingSystem.IsBrowser())
+        {
+            ExtractBrowserBundledFonts();
+        }
         bool isExternalPumpedHost = global::System.OperatingSystem.IsAndroid()
             || global::System.OperatingSystem.IsIOS()
             || global::System.OperatingSystem.IsBrowser();
@@ -173,14 +188,114 @@ internal static class ProGpuWpfSdkPortableBootstrap
             }
         }
         global::LibreWPF.FerroUI.FerroWpfPlatform.Bootstrap(windowBackend, renderBackend);
-#if PROGPU_WPF_USE_LIBREWINFORMS
-        InitializeWindowsForms(enableNativeModalSessions: false);
-#endif
         RunFerroUiDesktopModuleConstructors();
         global::LibreWPF.FerroUI.FerroWpfPlatform.ActivatePortableServices();
         if (isExternalPumpedHost && global::LibreWPF.FerroUI.FerroWpfPlatform.CurrentProvider?.ActivePortableServices is { } services)
         {
             services.WindowActivation.IsExternalPumped = true;
+        }
+    }
+
+#if __ANDROID__
+    [global::System.Runtime.CompilerServices.MethodImpl(global::System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    private static void ExtractAndroidBundledFonts()
+    {
+        try
+        {
+            global::Android.Content.Res.AssetManager? assets = global::Android.App.Application.Context?.Assets;
+            if (assets is null)
+            {
+                return;
+            }
+
+            string localAppData = global::System.Environment.GetFolderPath(
+                global::System.Environment.SpecialFolder.LocalApplicationData);
+            if (string.IsNullOrEmpty(localAppData))
+            {
+                return;
+            }
+
+            string targetDir = global::System.IO.Path.Combine(localAppData, "LibreWPF", "Fonts");
+            global::System.IO.Directory.CreateDirectory(targetDir);
+
+            string[]? files = assets.List("LibreWPF/Fonts");
+            if (files is null || files.Length == 0)
+            {
+                files = new[] { "LibreWPF.FluentSymbols.ttf" };
+            }
+
+            for (int i = 0; i < files.Length; i++)
+            {
+                string fileName = files[i];
+                if (string.IsNullOrEmpty(fileName))
+                {
+                    continue;
+                }
+
+                string destPath = global::System.IO.Path.Combine(targetDir, fileName);
+                if (global::System.IO.File.Exists(destPath) && new global::System.IO.FileInfo(destPath).Length > 0)
+                {
+                    continue;
+                }
+
+                using global::System.IO.Stream src = assets.Open("LibreWPF/Fonts/" + fileName);
+                using global::System.IO.FileStream dst = global::System.IO.File.Create(destPath);
+                src.CopyTo(dst);
+            }
+        }
+        catch
+        {
+        }
+    }
+#endif
+
+    [global::System.Runtime.CompilerServices.MethodImpl(global::System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    private static void ExtractBrowserBundledFonts()
+    {
+        try
+        {
+            const string prefix = "LibreWPF.Fonts.";
+            global::System.Reflection.Assembly asm = typeof(ProGpuWpfSdkPortableBootstrap).Assembly;
+            string[] names = asm.GetManifestResourceNames();
+            if (names.Length == 0)
+            {
+                return;
+            }
+
+            string targetDir = "/LibreWPF/Fonts";
+            global::System.IO.Directory.CreateDirectory(targetDir);
+            for (int i = 0; i < names.Length; i++)
+            {
+                string resName = names[i];
+                if (!resName.StartsWith(prefix, global::System.StringComparison.Ordinal))
+                {
+                    continue;
+                }
+
+                string fileName = resName.Substring(prefix.Length);
+                if (string.IsNullOrEmpty(fileName))
+                {
+                    continue;
+                }
+
+                string destPath = global::System.IO.Path.Combine(targetDir, fileName);
+                if (global::System.IO.File.Exists(destPath) && new global::System.IO.FileInfo(destPath).Length > 0)
+                {
+                    continue;
+                }
+
+                using global::System.IO.Stream? src = asm.GetManifestResourceStream(resName);
+                if (src is null)
+                {
+                    continue;
+                }
+
+                using global::System.IO.FileStream dst = global::System.IO.File.Create(destPath);
+                src.CopyTo(dst);
+            }
+        }
+        catch
+        {
         }
     }
 

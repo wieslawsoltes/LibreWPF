@@ -74,32 +74,32 @@ namespace Standard
         }
         public static bool IsOSVistaOrNewer
         {
-            get { return _osVersion >= new Version(6, 0); }
+            get { return OperatingSystem.IsWindows() && _osVersion >= new Version(6, 0); }
         }     
         public static bool IsOSWindows7OrNewer
         {
-            get { return _osVersion >= new Version(6, 1); }
+            get { return OperatingSystem.IsWindows() && _osVersion >= new Version(6, 1); }
         }
 
         /// <summary>
         /// Whether the operating system version is greater than or equal to 6.2.
         /// </summary>
-        public static bool IsOSWindows8OrNewer => _osVersion >= new Version(6, 2);
+        public static bool IsOSWindows8OrNewer => OperatingSystem.IsWindows() && _osVersion >= new Version(6, 2);
 
         /// <summary>
         /// Whether the operating system version is greater than or equal to 10.0* (build 10240).
         /// </summary>
-        public static bool IsOSWindows10OrNewer => _osVersion.Build >= 10240;
+        public static bool IsOSWindows10OrNewer => OperatingSystem.IsWindows() && _osVersion.Build >= 10240;
 
         /// <summary>
         /// Whether the operating system version is greater than or equal to 11.0* (build 22000).
         /// </summary>
-        public static bool IsOSWindows11OrNewer => _osVersion.Build >= 22000;
+        public static bool IsOSWindows11OrNewer => OperatingSystem.IsWindows() && _osVersion.Build >= 22000;
 
         /// <summary>
         /// Whether the operating system version is greater than or equal to 11.0* (build 22621).
         /// </summary>
-        public static bool IsWindows11_22H2OrNewer => _osVersion.Build >= 22621;
+        public static bool IsWindows11_22H2OrNewer => OperatingSystem.IsWindows() && _osVersion.Build >= 22621;
 
         public static BitmapFrame GetBestMatch(IList<BitmapFrame> frames, int width, int height)
         {

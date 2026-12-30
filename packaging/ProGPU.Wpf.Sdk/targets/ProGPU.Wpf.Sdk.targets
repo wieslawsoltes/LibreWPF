@@ -11,6 +11,7 @@
     <ProGpuWpfLibreWinFormsRuntimePackageId Condition="'$(ProGpuWpfLibreWinFormsRuntimePackageId)' == '' And '$(ProGpuWpfUseCanonicalLibreWinForms)' == 'true'">LibreWinForms.System.Windows.Forms</ProGpuWpfLibreWinFormsRuntimePackageId>
     <ProGpuWpfLibreWinFormsRuntimePackageId Condition="'$(ProGpuWpfLibreWinFormsRuntimePackageId)' == ''">LibreWinForms.Compatibility.System.Windows.Forms</ProGpuWpfLibreWinFormsRuntimePackageId>
     <ProGpuPackageVersion Condition="'$(ProGpuPackageVersion)' == ''">0.1.0-preview.74</ProGpuPackageVersion>
+    <ProGpuWpfPortableDrawingPackageVersion Condition="'$(ProGpuWpfPortableDrawingPackageVersion)' == ''">$(ProGpuPackageVersion)</ProGpuWpfPortableDrawingPackageVersion>
     <ProGpuWpfNet10SupportPackageVersion Condition="'$(ProGpuWpfNet10SupportPackageVersion)' == ''">10.0.11</ProGpuWpfNet10SupportPackageVersion>
     <ProGpuWpfSystemConfigurationConfigurationManagerVersion Condition="'$(ProGpuWpfSystemConfigurationConfigurationManagerVersion)' == '' And $(TargetFramework.StartsWith('net10.'))">$(ProGpuWpfNet10SupportPackageVersion)</ProGpuWpfSystemConfigurationConfigurationManagerVersion>
     <ProGpuWpfSystemFormatsNrbfVersion Condition="'$(ProGpuWpfSystemFormatsNrbfVersion)' == '' And $(TargetFramework.StartsWith('net10.'))">$(ProGpuWpfNet10SupportPackageVersion)</ProGpuWpfSystemFormatsNrbfVersion>
@@ -34,6 +35,10 @@
     <_LibreWpfResolvedBackend Condition="'$(_LibreWpfResolvedBackend)' == ''">ProGPU</_LibreWpfResolvedBackend>
     <_LibreWpfIsFerroUiBackend Condition="'$(_LibreWpfResolvedBackend)' == 'FerroUI'">true</_LibreWpfIsFerroUiBackend>
     <_LibreWpfIsFerroUiBackend Condition="'$(_LibreWpfIsFerroUiBackend)' != 'true'">false</_LibreWpfIsFerroUiBackend>
+    <!-- FerroUI apps must not pull Silk.NET/ProGPU LibreWinForms packages when a third-party
+         control library (e.g. DevExpress.Data.Desktop) transitively sets UseWindowsForms=true. -->
+    <ProGpuWpfUseCanonicalLibreWinForms Condition="'$(_LibreWpfIsFerroUiBackend)' == 'true'">false</ProGpuWpfUseCanonicalLibreWinForms>
+    <ProGpuWpfUseLibreWinForms Condition="'$(_LibreWpfIsFerroUiBackend)' == 'true'">false</ProGpuWpfUseLibreWinForms>
     <_LibreWpfFerroUiReferenceRoot Condition="'$(LibreWpfFerroUiReferenceRoot)' != ''">$([MSBuild]::EnsureTrailingSlash('$(LibreWpfFerroUiReferenceRoot)'))</_LibreWpfFerroUiReferenceRoot>
     <!-- Prune legacy Win32/Vista/XP themes on mobile/browser by default (saves >10 MB raw); desktop keeps All. -->
     <LibreWpfThemes Condition="'$(LibreWpfThemes)' == '' And '$(_LibreWpfIsMobileOrBrowser)' == 'true'">Fluent</LibreWpfThemes>
@@ -47,6 +52,7 @@
     <PackageReference Include="System.Security.Cryptography.Xml" Version="$(ProGpuWpfSystemSecurityCryptographyXmlVersion)" GeneratePathProperty="true" />
     <PackageReference Include="System.Security.Permissions" Version="$(ProGpuWpfSystemSecurityPermissionsVersion)" GeneratePathProperty="true" />
     <PackageReference Include="System.Windows.Extensions" Version="$(ProGpuWpfSystemWindowsExtensionsVersion)" GeneratePathProperty="true" />
+    <PackageReference Include="StbImageSharp" Version="$(ProGpuWpfStbImageSharpVersion)" />
   </ItemGroup>
 
   <ItemGroup Condition="'$(ProGpuWpfUsePortableFrameworkReferences)' == 'true' And '$(ManagePackageVersionsCentrally)' != 'true' And '$(_LibreWpfIsFerroUiBackend)' != 'true'">
@@ -55,7 +61,6 @@
     <PackageReference Include="Silk.NET.WebGPU" Version="$(ProGpuWpfSilkNetVersion)" />
     <PackageReference Include="Silk.NET.WebGPU.Native.WGPU" Version="$(ProGpuWpfSilkNetVersion)" />
     <PackageReference Include="OpenFontSharp" Version="$(ProGpuWpfOpenFontSharpVersion)" />
-    <PackageReference Include="StbImageSharp" Version="$(ProGpuWpfStbImageSharpVersion)" />
   </ItemGroup>
 
   <ItemGroup Condition="'$(ProGpuWpfUsePortableFrameworkReferences)' == 'true' And '$(ManagePackageVersionsCentrally)' == 'true'">
@@ -65,6 +70,7 @@
     <PackageReference Include="System.Security.Cryptography.Xml" VersionOverride="$(ProGpuWpfSystemSecurityCryptographyXmlVersion)" GeneratePathProperty="true" />
     <PackageReference Include="System.Security.Permissions" VersionOverride="$(ProGpuWpfSystemSecurityPermissionsVersion)" GeneratePathProperty="true" />
     <PackageReference Include="System.Windows.Extensions" VersionOverride="$(ProGpuWpfSystemWindowsExtensionsVersion)" GeneratePathProperty="true" />
+    <PackageReference Include="StbImageSharp" VersionOverride="$(ProGpuWpfStbImageSharpVersion)" />
   </ItemGroup>
 
   <ItemGroup Condition="'$(ProGpuWpfUsePortableFrameworkReferences)' == 'true' And '$(ManagePackageVersionsCentrally)' == 'true' And '$(_LibreWpfIsFerroUiBackend)' != 'true'">
@@ -73,7 +79,6 @@
     <PackageReference Include="Silk.NET.WebGPU" VersionOverride="$(ProGpuWpfSilkNetVersion)" />
     <PackageReference Include="Silk.NET.WebGPU.Native.WGPU" VersionOverride="$(ProGpuWpfSilkNetVersion)" />
     <PackageReference Include="OpenFontSharp" VersionOverride="$(ProGpuWpfOpenFontSharpVersion)" />
-    <PackageReference Include="StbImageSharp" VersionOverride="$(ProGpuWpfStbImageSharpVersion)" />
   </ItemGroup>
 
   <PropertyGroup Condition="'$(ProGpuWpfUsePortableFrameworkReferences)' == 'true' And '$(ProGpuWpfEnablePortableBootstrap)' == 'true' And ('$(OutputType)' == 'Exe' Or '$(OutputType)' == 'WinExe' Or '$(AndroidApplication)' == 'true') And '$(UsingMicrosoftNETSdkWeb)' != 'true'">
@@ -188,14 +193,13 @@
     </ItemGroup>
   </Target>
 
-  <!-- Canonical Forms consumes the ProGPU drawing ABI. Package/file versions
-       cannot choose between that ABI and Microsoft's different strong name.
-       Filter only the competing package's drawing DLL, after the real portable
-       runtime is present in the resolved graph, before ordinary SDK conflicts. -->
+  <!-- Canonical Forms and FerroUI desktop apps that consume ProGPU.System.Drawing.Common
+       select ProGPU's portable System.Drawing.Common ABI over Microsoft's Windows-only package
+       when ProGPU.System.Drawing.Common is actually resolved in the package graph. -->
   <Target Name="_ProGpuWpfSdkSelectPortableDrawingAssets"
           BeforeTargets="_HandlePackageFileConflicts"
           DependsOnTargets="ResolveLockFileReferences"
-          Condition="'$(ProGpuWpfUsePortableFrameworkReferences)' == 'true' And '$(ProGpuWpfReferenceMode)' == 'Package' And '$(ProGpuWpfUsePortableWinFormsCompat)' == 'true' And '$(ProGpuWpfUseLibreWinForms)' == 'true' And '$(ProGpuWpfUseCanonicalLibreWinForms)' == 'true'">
+          Condition="'$(ProGpuWpfUsePortableFrameworkReferences)' == 'true' And '$(ProGpuWpfReferenceMode)' == 'Package'">
     <ItemGroup>
       <_ProGpuWpfOwnedDrawingAsset Include="@(RuntimeCopyLocalItems)"
         Condition="'%(RuntimeCopyLocalItems.NuGetPackageId)' == 'ProGPU.System.Drawing.Common' And '%(RuntimeCopyLocalItems.Filename)%(RuntimeCopyLocalItems.Extension)' == 'System.Drawing.Common.dll' And Exists('%(RuntimeCopyLocalItems.Identity)')" />
@@ -210,7 +214,7 @@
 
   <Target Name="_ProGpuWpfSdkSelectPortableDrawingPublishAssets"
           BeforeTargets="_HandlePackageFileConflictsForPublish"
-          Condition="'$(ProGpuWpfUsePortableFrameworkReferences)' == 'true' And '$(ProGpuWpfReferenceMode)' == 'Package' And '$(ProGpuWpfUsePortableWinFormsCompat)' == 'true' And '$(ProGpuWpfUseLibreWinForms)' == 'true' And '$(ProGpuWpfUseCanonicalLibreWinForms)' == 'true'">
+          Condition="'$(ProGpuWpfUsePortableFrameworkReferences)' == 'true' And '$(ProGpuWpfReferenceMode)' == 'Package'">
     <ItemGroup>
       <_ProGpuWpfOwnedDrawingPublishAsset Include="@(_ResolvedCopyLocalPublishAssets)"
         Condition="'%(_ResolvedCopyLocalPublishAssets.NuGetPackageId)' == 'ProGPU.System.Drawing.Common' And '%(_ResolvedCopyLocalPublishAssets.Filename)%(_ResolvedCopyLocalPublishAssets.Extension)' == 'System.Drawing.Common.dll' And Exists('%(_ResolvedCopyLocalPublishAssets.Identity)')" />
@@ -279,7 +283,7 @@
   </ItemGroup>
 
   <ItemGroup Condition="'$(ProGpuWpfUsePortableFrameworkReferences)' == 'true' And '$(ProGpuWpfReferenceMode)' == 'Package' And '$(ManagePackageVersionsCentrally)' != 'true' And '$(_LibreWpfIsFerroUiBackend)' == 'true' And '$(LibreWpfFerroUiProjectPath)' == ''">
-    <PackageReference Include="LibreWPF.Interop" Version="$(ProGpuPackageVersion)" />
+    <PackageReference Include="LibreWPF.Interop" Version="$(ProGpuWpfManagedPackageVersion)" />
     <PackageReference Include="LibreWPF.Hosting" Version="$(LibreWpfFerroUiPackageVersion)" />
     <PackageReference Include="LibreWPF.FerroUI" Version="$(LibreWpfFerroUiPackageVersion)" />
   </ItemGroup>
@@ -307,10 +311,36 @@
   </ItemGroup>
 
   <ItemGroup Condition="'$(ProGpuWpfUsePortableFrameworkReferences)' == 'true' And '$(ProGpuWpfReferenceMode)' == 'Package' And '$(ManagePackageVersionsCentrally)' == 'true' And '$(_LibreWpfIsFerroUiBackend)' == 'true' And '$(LibreWpfFerroUiProjectPath)' == ''">
-    <PackageReference Include="LibreWPF.Interop" VersionOverride="$(ProGpuPackageVersion)" />
+    <PackageReference Include="LibreWPF.Interop" VersionOverride="$(ProGpuWpfManagedPackageVersion)" />
     <PackageReference Include="LibreWPF.Hosting" VersionOverride="$(LibreWpfFerroUiPackageVersion)" />
     <PackageReference Include="LibreWPF.FerroUI" VersionOverride="$(LibreWpfFerroUiPackageVersion)" />
   </ItemGroup>
+
+  <!-- Desktop FerroUI apps referencing third-party WPF libraries that call System.Drawing.Common
+       or System.Windows.Forms desktop bridges (such as DevExpress.Wpf) need ProGPU.System.Drawing.Common
+       and LibreWinForms.System.Windows.Forms on non-Windows platforms without bootstrapping ProGPU Forms. -->
+  <ItemGroup Condition="'$(ProGpuWpfUsePortableFrameworkReferences)' == 'true' And '$(ProGpuWpfReferenceMode)' == 'Package' And '$(_LibreWpfIsFerroUiBackend)' == 'true' And '$(_LibreWpfIsMobileOrBrowser)' != 'true' And '$(LibreWpfUsePortableDrawing)' == 'true'">
+    <PackageReference Include="ProGPU.System.Drawing.Common" Version="$(ProGpuWpfPortableDrawingPackageVersion)" Condition="'$(ManagePackageVersionsCentrally)' != 'true'" />
+    <PackageReference Include="ProGPU.System.Drawing.Common" VersionOverride="$(ProGpuWpfPortableDrawingPackageVersion)" Condition="'$(ManagePackageVersionsCentrally)' == 'true'" />
+  </ItemGroup>
+  <Target Name="_LibreWpfAutoAddPortableDrawingPackageReference"
+          BeforeTargets="CollectPackageReferences"
+          Condition="'$(ProGpuWpfUsePortableFrameworkReferences)' == 'true' And '$(ProGpuWpfReferenceMode)' == 'Package' And '$(_LibreWpfIsFerroUiBackend)' == 'true' And '$(_LibreWpfIsMobileOrBrowser)' != 'true' And '$(LibreWpfUsePortableDrawing)' != 'false' And '$(LibreWpfUsePortableDrawing)' != 'true'">
+    <ItemGroup>
+      <_LibreWpfDrawingTrigger Include="@(PackageReference)"
+                               Condition="'%(PackageReference.Identity)' == 'DevExpress.Wpf' Or '%(PackageReference.Identity)' == 'DevExpress.Wpf.Core' Or '%(PackageReference.Identity)' == 'DevExpress.Wpf.Grid.Core' Or '%(PackageReference.Identity)' == 'System.Drawing.Common'" />
+      <_LibreWpfWinFormsBridgeTrigger Include="@(PackageReference)"
+                                      Condition="'%(PackageReference.Identity)' == 'DevExpress.Wpf' Or '%(PackageReference.Identity)' == 'DevExpress.Wpf.Core' Or '%(PackageReference.Identity)' == 'DevExpress.Wpf.Grid.Core'" />
+      <PackageReference Include="ProGPU.System.Drawing.Common" Version="$(ProGpuWpfPortableDrawingPackageVersion)"
+                        Condition="'@(_LibreWpfDrawingTrigger)' != '' And '$(ManagePackageVersionsCentrally)' != 'true'" />
+      <PackageReference Include="ProGPU.System.Drawing.Common" VersionOverride="$(ProGpuWpfPortableDrawingPackageVersion)"
+                        Condition="'@(_LibreWpfDrawingTrigger)' != '' And '$(ManagePackageVersionsCentrally)' == 'true'" />
+      <PackageReference Include="LibreWinForms.System.Windows.Forms" Version="$(ProGpuWpfPortableDrawingPackageVersion)"
+                        Condition="'@(_LibreWpfWinFormsBridgeTrigger)' != '' And '$(ManagePackageVersionsCentrally)' != 'true'" />
+      <PackageReference Include="LibreWinForms.System.Windows.Forms" VersionOverride="$(ProGpuWpfPortableDrawingPackageVersion)"
+                        Condition="'@(_LibreWpfWinFormsBridgeTrigger)' != '' And '$(ManagePackageVersionsCentrally)' == 'true'" />
+    </ItemGroup>
+  </Target>
 
   <!-- Per-RID native FerroUI Host C-ABI runtime package resolution (downloads only the active platform's native binary). -->
   <PropertyGroup Condition="'$(_LibreWpfIsFerroUiBackend)' == 'true' And '$(ProGpuWpfReferenceMode)' == 'Package' And '$(LibreWpfAutoReferenceFerroUiRuntime)' == 'true' And '$(LibreWpfFerroUiNativeRoot)' == ''">
@@ -845,8 +875,8 @@
          host must not inject its Mach-O/ELF shims into a Windows application.
          TargetFramework remains Windows-shaped for ordinary portable apps, so
          only an explicit Windows runtime identifier selects this exclusion. -->
-    <_ProGpuWpfWin32CompatOutput Condition="$([MSBuild]::IsOSPlatform('OSX')) And !$([System.String]::Copy('$(RuntimeIdentifier)').StartsWith('win'))">$(_ProGpuWpfWin32CompatIntermediateDirectory)/ProGPU.Wpf.Sdk.Win32Compat.dylib</_ProGpuWpfWin32CompatOutput>
-    <_ProGpuWpfWin32CompatOutput Condition="$([MSBuild]::IsOSPlatform('Linux')) And !$([System.String]::Copy('$(RuntimeIdentifier)').StartsWith('win'))">$(_ProGpuWpfWin32CompatIntermediateDirectory)/ProGPU.Wpf.Sdk.Win32Compat.so</_ProGpuWpfWin32CompatOutput>
+    <_ProGpuWpfWin32CompatOutput Condition="'$(_LibreWpfIsMobileOrBrowser)' != 'true' And $([MSBuild]::IsOSPlatform('OSX')) And !$([System.String]::Copy('$(RuntimeIdentifier)').StartsWith('win'))">$(_ProGpuWpfWin32CompatIntermediateDirectory)/ProGPU.Wpf.Sdk.Win32Compat.dylib</_ProGpuWpfWin32CompatOutput>
+    <_ProGpuWpfWin32CompatOutput Condition="'$(_LibreWpfIsMobileOrBrowser)' != 'true' And $([MSBuild]::IsOSPlatform('Linux')) And !$([System.String]::Copy('$(RuntimeIdentifier)').StartsWith('win'))">$(_ProGpuWpfWin32CompatIntermediateDirectory)/ProGPU.Wpf.Sdk.Win32Compat.so</_ProGpuWpfWin32CompatOutput>
     <_ProGpuWpfWin32CompatCompileCommand Condition="$([MSBuild]::IsOSPlatform('OSX'))">&quot;$(ProGpuWpfWin32CompatCompiler)&quot; -dynamiclib -O2 -fvisibility=hidden -o &quot;$(_ProGpuWpfWin32CompatOutput)&quot; &quot;$(_ProGpuWpfWin32CompatSource)&quot;</_ProGpuWpfWin32CompatCompileCommand>
     <_ProGpuWpfWin32CompatCompileCommand Condition="$([MSBuild]::IsOSPlatform('Linux'))">&quot;$(ProGpuWpfWin32CompatCompiler)&quot; -shared -fPIC -O2 -fvisibility=hidden -o &quot;$(_ProGpuWpfWin32CompatOutput)&quot; &quot;$(_ProGpuWpfWin32CompatSource)&quot;</_ProGpuWpfWin32CompatCompileCommand>
   </PropertyGroup>

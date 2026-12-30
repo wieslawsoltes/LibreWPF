@@ -548,16 +548,23 @@ namespace System.Windows.Media
             }
 
             object[] dependentResources = new object[_dependentResources.Count];
+            bool hasMutableResource = false;
             for (int i = 0; i < dependentResources.Length; i++)
             {
-                dependentResources[i] = ExportPortableDependentResource(_dependentResources[i]);
+                object dep = _dependentResources[i];
+                if (!hasMutableResource && dep is Freezable freezable && !freezable.IsFrozen)
+                {
+                    hasMutableResource = true;
+                }
+                dependentResources[i] = ExportPortableDependentResource(dep);
             }
 
             bool hasContentBounds = WriteOpacityMaskBounds(renderData);
             snapshot = new PortableRenderDataSnapshot(renderData, dependentResources);
 
-            // The bounds follow the resources, which can change without a new record.
-            _portableRenderDataSnapshot = hasContentBounds ? null : snapshot;
+            // The bounds and unfrozen animated/mutable brushes, pens, or transforms can change
+            // without rewriting RenderData records; skip permanent snapshot caching in those cases.
+            _portableRenderDataSnapshot = (hasContentBounds || hasMutableResource) ? null : snapshot;
             return true;
         }
 

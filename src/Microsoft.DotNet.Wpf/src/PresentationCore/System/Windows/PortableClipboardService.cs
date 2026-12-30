@@ -19,6 +19,7 @@ internal static class PortableClipboardService
     private static readonly ClipboardServiceRegistrar s_registrar = new ClipboardServiceRegistrar();
     private static IDisposable? s_registrarRegistration;
     private static IDataObject? s_dataObject;
+    private static string? s_lastSyncedNativeText;
     private static bool s_hasManagedClipboardState;
     private static Func<string?>? s_getText;
     private static Action<string?>? s_setText;
@@ -56,6 +57,7 @@ internal static class PortableClipboardService
         lock (s_sync)
         {
             s_dataObject = null;
+            s_lastSyncedNativeText = null;
             s_hasManagedClipboardState = true;
         }
 
@@ -86,6 +88,45 @@ internal static class PortableClipboardService
             return false;
         }
 
+        Func<string?>? getText = Volatile.Read(ref s_getText);
+        if (getText != null)
+        {
+            string? nativeText = getText();
+            lock (s_sync)
+            {
+                if (s_dataObject != null && string.Equals(nativeText, s_lastSyncedNativeText, StringComparison.Ordinal))
+                {
+                    dataObject = s_dataObject;
+                    return true;
+                }
+
+                if (nativeText != null &&
+                    (!s_hasManagedClipboardState || !string.Equals(nativeText, s_lastSyncedNativeText, StringComparison.Ordinal)))
+                {
+                    var textDataObject = new PortableManagedDataObject();
+                    textDataObject.SetData(DataFormats.UnicodeText, nativeText, autoConvert: false);
+                    s_dataObject = textDataObject;
+                    s_lastSyncedNativeText = nativeText;
+                    s_hasManagedClipboardState = false;
+                    dataObject = textDataObject;
+                    return true;
+                }
+
+                if (s_dataObject != null)
+                {
+                    dataObject = s_dataObject;
+                    return true;
+                }
+
+                if (s_hasManagedClipboardState)
+                {
+                    return true;
+                }
+            }
+
+            return true;
+        }
+
         lock (s_sync)
         {
             if (s_dataObject != null)
@@ -98,30 +139,6 @@ internal static class PortableClipboardService
             {
                 return true;
             }
-        }
-
-        Func<string?>? getText = Volatile.Read(ref s_getText);
-        if (getText == null)
-        {
-            return true;
-        }
-
-        string? text = getText();
-        if (text == null)
-        {
-            return true;
-        }
-
-        var textDataObject = new PortableManagedDataObject();
-        textDataObject.SetData(DataFormats.UnicodeText, text, autoConvert: false);
-        lock (s_sync)
-        {
-            if (!s_hasManagedClipboardState && s_dataObject == null)
-            {
-                s_dataObject = textDataObject;
-            }
-
-            dataObject = s_dataObject;
         }
 
         return true;
@@ -200,6 +217,7 @@ internal static class PortableClipboardService
         lock (s_sync)
         {
             s_dataObject = dataObject;
+            s_lastSyncedNativeText = hasUnicodeText ? text : null;
             s_hasManagedClipboardState = true;
         }
 
@@ -261,6 +279,7 @@ internal static class PortableClipboardService
                 lock (s_sync)
                 {
                     s_dataObject = null;
+                    s_lastSyncedNativeText = null;
                     s_hasManagedClipboardState = false;
                 }
             }

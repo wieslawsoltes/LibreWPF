@@ -1004,6 +1004,18 @@ public static unsafe partial class FerroHostNative
     public static partial uint LastErrorUtf8(byte* outBuf, uint capacity);
 
     /// <summary>
+    /// Static-linked Apple (<c>__Internal</c>) bootstrap entry point for iOS / MacCatalyst
+    /// where <c>libferroui_host_capi.a</c> is linked directly into the main app executable.
+    /// </summary>
+    internal static class AppleStaticBootstrap
+    {
+#pragma warning disable SYSLIB1054
+        [DllImport("__Internal", CallingConvention = CallingConvention.Cdecl, EntryPoint = "ferro_host_get_api")]
+        internal static extern FerroHostApi* GetApi(uint abiVersion);
+#pragma warning restore SYSLIB1054
+    }
+
+    /// <summary>
     /// Ensures Mono WebAssembly's <c>ManagedToNativeGenerator</c> emits every distinct
     /// interp-to-native (<c>wasm_m2n_invoke.g.h</c>) trampoline signature used by the
     /// <see cref="FerroHostApi"/> unmanaged function-pointer table (slots 1..74).
@@ -1250,6 +1262,22 @@ public static unsafe class FerroHostLibraryLoader
                 // 3b. Static-linked main program symbol table (iOS, MacCatalyst, NativeAOT static linking).
                 if (OperatingSystem.IsIOS() || OperatingSystem.IsMacCatalyst())
                 {
+                    try
+                    {
+                        FerroHostApi* staticApi = FerroHostNative.AppleStaticBootstrap.GetApi(FerroHostConstants.AbiVersion);
+                        if (ValidateApiTable(staticApi, out _))
+                        {
+                            s_api = staticApi;
+                            s_loadedPath = "__Internal";
+                            s_lastLoadError = null;
+                            api = staticApi;
+                            return true;
+                        }
+                    }
+                    catch (Exception ex) when (ex is DllNotFoundException or EntryPointNotFoundException or PlatformNotSupportedException)
+                    {
+                    }
+
                     try
                     {
                         nint mainHandle = NativeLibrary.GetMainProgramHandle();

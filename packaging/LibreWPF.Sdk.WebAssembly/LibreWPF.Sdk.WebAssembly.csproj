@@ -14,5 +14,8 @@
   <ItemGroup>
     <None Include="Sdk\**\*" Pack="true" PackagePath="Sdk\" />
     <None Include="..\ProGPU.Wpf.Sdk\targets\**\*" Pack="true" PackagePath="targets\%(RecursiveDir)" />
+    <None Include="..\..\benchmarks\Cranpose\Assets\fonts\Roboto-Regular.ttf" Pack="true" PackagePath="assets\LibreWPF\Fonts\" />
+    <None Include="..\..\benchmarks\Cranpose\Assets\fonts\Roboto-Bold.ttf" Pack="true" PackagePath="assets\LibreWPF\Fonts\" />
+    <None Include="..\..\benchmarks\Cranpose\Assets\fonts\README.md" Pack="true" PackagePath="assets\LibreWPF\Fonts\" />
   </ItemGroup>
 </Project>

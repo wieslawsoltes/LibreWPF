@@ -548,6 +548,14 @@ public static class FerroWpfPlatform
     /// </summary>
     public static void Bootstrap(string? windowBackend = null, string? renderBackend = null)
     {
+        // FerroUI renders into its own compositor target rather than a Win32 DWM Mica surface.
+        // Without disabling Fluent's transparent backdrop trigger on Windows 11, Fluent Light
+        // windows leave Window.Background transparent and composite over black.
+        if (!AppContext.TryGetSwitch("Switch.System.Windows.Appearance.DisableFluentThemeWindowBackdrop", out _))
+        {
+            AppContext.SetSwitch("Switch.System.Windows.Appearance.DisableFluentThemeWindowBackdrop", true);
+        }
+
         var options = new LibreWpfHostOptions
         {
             Backend = LibreWpfBackendKind.FerroUI,

@@ -153,6 +153,12 @@ public sealed class FerroWpfCompositionTarget : ILibreWpfCompositionTarget, ILib
         return _walker.SyncTree(rootVisual, this, _resources);
     }
 
+    public uint SyncVisualTree(object? rootVisual, ReadOnlySpan<PortableOverlayVisual> overlays)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        return _walker.SyncTree(rootVisual, this, _resources, overlays);
+    }
+
     public bool TryResolveVisualById(uint visualId, out object? sourceVisual)
         => _walker.TryResolveVisualById(visualId, out sourceVisual);
 

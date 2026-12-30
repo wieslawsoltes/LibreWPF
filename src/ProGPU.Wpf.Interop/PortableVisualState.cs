@@ -39,6 +39,8 @@ public readonly struct PortableVisualFastState
 
     public double Opacity { get; init; }
 
+    public object? OpacityMask { get; init; }
+
     public object? Effect { get; init; }
 
     public object? BitmapEffect { get; init; }

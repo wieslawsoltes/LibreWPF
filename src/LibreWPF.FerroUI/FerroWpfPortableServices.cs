@@ -1,5 +1,7 @@
 using System.Diagnostics;
 using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
+using System.Text;
 using FerroUI.Host.Interop;
 using LibreWPF.Hosting;
 using ProGPU.Wpf.Interop;
@@ -17,18 +19,21 @@ public sealed class FerroWpfPortableServices : IDisposable
     private readonly FerroWpfBackendProvider _provider;
     private readonly List<IDisposable> _registrations = new();
     private readonly FerroDisplayMetricsSource _displayMetrics;
+    private readonly FerroSystemThemeSource _systemTheme;
     private readonly FerroTextFormattingService _textFormatting;
     private readonly FerroDocumentFlowService _documentFlow;
     private readonly FerroGeometryOperationsService _geometryOperations;
     private readonly FerroPopupService _popupService;
     private readonly FerroWindowActivationBridge _windowActivation;
     private bool _clipboardHooked;
+    private bool _fileDialogHooked;
     private bool _disposed;
 
     internal FerroWpfPortableServices(FerroWpfBackendProvider provider)
     {
         _provider = provider ?? throw new ArgumentNullException(nameof(provider));
         _displayMetrics = new FerroDisplayMetricsSource(provider);
+        _systemTheme = new FerroSystemThemeSource(provider);
         _textFormatting = new FerroTextFormattingService(provider);
         _documentFlow = new FerroDocumentFlowService();
         _geometryOperations = new FerroGeometryOperationsService(provider);
@@ -37,6 +42,8 @@ public sealed class FerroWpfPortableServices : IDisposable
     }
 
     public FerroDisplayMetricsSource DisplayMetrics => _displayMetrics;
+
+    public FerroSystemThemeSource SystemTheme => _systemTheme;
 
     public FerroTextFormattingService TextFormatting => _textFormatting;
 
@@ -52,8 +59,10 @@ public sealed class FerroWpfPortableServices : IDisposable
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
 
-        // 1. Display Metrics / Screens
+        // 1. Display Metrics / Screens + System Theme
         _registrations.Add(PortableWpfServiceRegistry.RegisterDisplayMetricsSource(_displayMetrics));
+        _systemTheme.BindPump(_provider.TryGetSharedDispatcherPump());
+        _registrations.Add(PortableWpfServiceRegistry.RegisterSystemThemeSource(_systemTheme));
 
         // 2. Text Measurement / Formatting (ensure default + register override)
         PortableWpfServiceRegistry.EnsureTextFormatting(_textFormatting);
@@ -70,12 +79,19 @@ public sealed class FerroWpfPortableServices : IDisposable
         // 4. Popup Service Coordination
         _registrations.Add(PortableWpfServiceRegistry.RegisterPopupService(_popupService));
 
-        // 5. Clipboard (PresentationCore & WinForms + late registration listener)
+        // 5. Clipboard, Launcher & File Dialogs (PresentationCore/Framework & WinForms + late hooks)
         AttachClipboardRegistrars();
+        AttachLauncherRegistrars();
+        AttachFileDialogRegistrars();
         if (!_clipboardHooked)
         {
             _clipboardHooked = true;
             PortableWpfServiceRegistry.ClipboardServiceRegistered += OnClipboardServiceRegistered;
+        }
+        if (!_fileDialogHooked)
+        {
+            _fileDialogHooked = true;
+            PortableWpfServiceRegistry.FileDialogServiceRegistered += OnFileDialogServiceRegistered;
         }
 
         // 6. Native Input Pump -> Dispatcher.NativeInputPump
@@ -103,7 +119,170 @@ public sealed class FerroWpfPortableServices : IDisposable
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         AttachClipboardRegistrars();
+        AttachLauncherRegistrars();
+        AttachFileDialogRegistrars();
+        _systemTheme.BindPump(_provider.TryGetSharedDispatcherPump());
         _windowActivation.TryBindPresentationFramework();
+    }
+
+    private void AttachLauncherRegistrars()
+    {
+        if (PortableWpfServiceRegistry.TryGetLauncherService(
+                PortableWpfServiceKey.PresentationFramework,
+                out IPortableLauncherServiceRegistrar fwLauncher))
+        {
+            _registrations.Add(fwLauncher.Register(LaunchUri));
+        }
+
+        if (PortableWpfServiceRegistry.TryGetLauncherService(
+                PortableWpfServiceKey.PresentationCore,
+                out IPortableLauncherServiceRegistrar coreLauncher))
+        {
+            _registrations.Add(coreLauncher.Register(LaunchUri));
+        }
+    }
+
+    private void AttachFileDialogRegistrars()
+    {
+        if (PortableWpfServiceRegistry.TryGetFileDialogService(
+                PortableWpfServiceKey.PresentationFramework,
+                out IPortableFileDialogServiceRegistrar fwDialog))
+        {
+            _registrations.Add(fwDialog.RegisterResult(ShowFileDialog));
+        }
+
+        if (PortableWpfServiceRegistry.TryGetFileDialogService(
+                PortableWpfServiceKey.WinForms,
+                out IPortableFileDialogServiceRegistrar formsDialog))
+        {
+            _registrations.Add(formsDialog.RegisterResult(ShowFileDialog));
+        }
+    }
+
+    private void OnFileDialogServiceRegistered(IPortableFileDialogServiceRegistrar registrar)
+    {
+        if (_disposed)
+        {
+            return;
+        }
+
+        _registrations.Add(registrar.RegisterResult(ShowFileDialog));
+    }
+
+    private bool LaunchUri(PortableLaunchRequest request)
+    {
+        FerroEventLoop? loop = _provider.TryGetOrCreateEventLoop();
+        if (loop is null || loop.IsDisposed)
+        {
+            return false;
+        }
+
+        try
+        {
+            return loop.TryLaunchUri(request.Uri.AbsoluteUri);
+        }
+        catch (FerroHostException)
+        {
+            return false;
+        }
+    }
+
+    private unsafe PortableFileDialogResult? ShowFileDialog(PortableFileDialogRequest request)
+    {
+        FerroEventLoop? loop = _provider.TryGetOrCreateEventLoop();
+        FerroWpfDispatcherPump? pump = _provider.TryGetSharedDispatcherPump();
+        if (loop is null || loop.IsDisposed || pump is null || pump.IsDisposed)
+        {
+            return null;
+        }
+
+        FerroHostFileDialogKind kind = request.Kind switch
+        {
+            "SaveFile" => FerroHostFileDialogKind.SaveFile,
+            "OpenFolder" or "SelectFolder" => FerroHostFileDialogKind.PickFolder,
+            _ => request.AllowMultipleSelection ? FerroHostFileDialogKind.OpenFiles : FerroHostFileDialogKind.OpenFile,
+        };
+
+        byte[]? titleBytes = string.IsNullOrEmpty(request.Title) ? null : Encoding.UTF8.GetBytes(request.Title);
+        byte[]? nameBytes = string.IsNullOrEmpty(request.SuggestedItemName) ? null : Encoding.UTF8.GetBytes(request.SuggestedItemName);
+        byte[]? filterBytes = string.IsNullOrEmpty(request.Filter) ? null : Encoding.UTF8.GetBytes(request.Filter);
+        string initDir = !string.IsNullOrEmpty(request.InitialDirectory) ? request.InitialDirectory : request.DefaultDirectory;
+        byte[]? dirBytes = string.IsNullOrEmpty(initDir) ? null : Encoding.UTF8.GetBytes(initDir);
+
+        ulong reqId = 0;
+        fixed (byte* pTitle = titleBytes)
+        fixed (byte* pName = nameBytes)
+        fixed (byte* pFilter = filterBytes)
+        fixed (byte* pDir = dirBytes)
+        {
+            var desc = FerroHostFileDialogDesc.CreateDefault(kind);
+            desc.TitleUtf8 = pTitle;
+            desc.TitleLen = (uint)(titleBytes?.Length ?? 0);
+            desc.SuggestedNameUtf8 = pName;
+            desc.SuggestedNameLen = (uint)(nameBytes?.Length ?? 0);
+            desc.FiltersUtf8 = pFilter;
+            desc.FiltersLen = (uint)(filterBytes?.Length ?? 0);
+            desc.InitialDirUtf8 = pDir;
+            desc.InitialDirLen = (uint)(dirBytes?.Length ?? 0);
+            try
+            {
+                reqId = loop.TryOpenFileDialogAsync(_windowActivation.PrimaryHost?.NativeWindow, in desc);
+            }
+            catch (FerroHostException)
+            {
+                return null;
+            }
+        }
+
+        if (reqId == 0UL)
+        {
+            return null;
+        }
+
+        bool done = false;
+        int resultStatus = -1;
+        void OnAsync(ulong id, int status, int _)
+        {
+            if (id == reqId)
+            {
+                resultStatus = status;
+                done = true;
+            }
+        }
+
+        pump.AsyncResultReceived += OnAsync;
+        try
+        {
+            var sw = Stopwatch.StartNew();
+            while (!done && !loop.IsDisposed && !pump.IsDisposed && sw.Elapsed.TotalSeconds < 300.0)
+            {
+                _ = pump.PumpEvents(16u);
+            }
+        }
+        finally
+        {
+            pump.AsyncResultReceived -= OnAsync;
+        }
+
+        if (!done || resultStatus != 0)
+        {
+            return null;
+        }
+
+        try
+        {
+            string payload = loop.ReadAsyncResultUtf8(reqId);
+            if (string.IsNullOrEmpty(payload))
+            {
+                return null;
+            }
+            string[] paths = payload.Split('\n', StringSplitOptions.RemoveEmptyEntries);
+            return paths.Length > 0 ? new PortableFileDialogResult(paths) : null;
+        }
+        catch (FerroHostException)
+        {
+            return null;
+        }
     }
 
     private void AttachClipboardRegistrars()
@@ -181,6 +360,12 @@ public sealed class FerroWpfPortableServices : IDisposable
             _clipboardHooked = false;
             PortableWpfServiceRegistry.ClipboardServiceRegistered -= OnClipboardServiceRegistered;
         }
+        if (_fileDialogHooked)
+        {
+            _fileDialogHooked = false;
+            PortableWpfServiceRegistry.FileDialogServiceRegistered -= OnFileDialogServiceRegistered;
+        }
+        _systemTheme.Dispose();
 
         for (int i = _registrations.Count - 1; i >= 0; i--)
         {
@@ -208,6 +393,88 @@ public sealed class FerroWpfPortableServices : IDisposable
     }
 }
 
+public sealed class FerroSystemThemeSource : IPortableSystemThemeSource, IDisposable
+{
+    private readonly FerroWpfBackendProvider _provider;
+    private FerroWpfDispatcherPump? _pump;
+    private PortableSystemTheme _cachedTheme = PortableSystemTheme.Unknown;
+    private bool _hasCachedTheme;
+
+    internal FerroSystemThemeSource(FerroWpfBackendProvider provider)
+    {
+        _provider = provider;
+    }
+
+    public PortableWpfServiceKey ServiceKey => PortableWpfServiceKey.PresentationFramework;
+
+    public event EventHandler? SystemThemeChanged;
+
+    internal void BindPump(FerroWpfDispatcherPump? pump)
+    {
+        if (ReferenceEquals(_pump, pump))
+        {
+            return;
+        }
+
+        if (_pump is not null)
+        {
+            _pump.ThemeChanged -= OnPumpThemeChanged;
+        }
+
+        _pump = pump;
+        if (_pump is not null)
+        {
+            _pump.ThemeChanged += OnPumpThemeChanged;
+        }
+    }
+
+    private void OnPumpThemeChanged(bool isDark, bool _)
+    {
+        _cachedTheme = isDark ? PortableSystemTheme.Dark : PortableSystemTheme.Light;
+        _hasCachedTheme = true;
+        SystemThemeChanged?.Invoke(this, EventArgs.Empty);
+    }
+
+    public bool TryGetSystemTheme(out PortableSystemTheme theme)
+    {
+        if (_hasCachedTheme && _cachedTheme != PortableSystemTheme.Unknown)
+        {
+            theme = _cachedTheme;
+            return true;
+        }
+
+        FerroEventLoop? loop = _provider.TryGetOrCreateEventLoop();
+        if (loop is not null && !loop.IsDisposed)
+        {
+            try
+            {
+                FerroHostThemeInfo info = loop.GetTheme();
+                theme = (info.Flags & FerroHostThemeFlags.Dark) != 0
+                    ? PortableSystemTheme.Dark
+                    : PortableSystemTheme.Light;
+                _cachedTheme = theme;
+                _hasCachedTheme = true;
+                return true;
+            }
+            catch (FerroHostException)
+            {
+            }
+        }
+
+        theme = PortableSystemTheme.Light;
+        return false;
+    }
+
+    public void Dispose()
+    {
+        if (_pump is not null)
+        {
+            _pump.ThemeChanged -= OnPumpThemeChanged;
+            _pump = null;
+        }
+    }
+}
+
 /// <summary>
 /// <see cref="IPortableDisplayMetricsSource"/> backed by <c>ferro_host_screens_enumerate</c>.
 /// </summary>
@@ -217,6 +484,7 @@ public sealed class FerroDisplayMetricsSource : IPortableDisplayMetricsSource
     private double _fallbackWidth = 1280.0;
     private double _fallbackHeight = 720.0;
     private double _fallbackScale = 1.0;
+    private bool _hasExplicitViewport;
 
     internal FerroDisplayMetricsSource(FerroWpfBackendProvider provider)
     {
@@ -234,12 +502,20 @@ public sealed class FerroDisplayMetricsSource : IPortableDisplayMetricsSource
         if (widthDip > 0) _fallbackWidth = widthDip;
         if (heightDip > 0) _fallbackHeight = heightDip;
         if (double.IsFinite(scale) && scale is > 0.0 and <= 8.0) _fallbackScale = scale;
+        _hasExplicitViewport = true;
         NotifyChanged();
     }
 
     public bool TryGetDisplayMetrics(out PortableDisplayMetrics metrics)
     {
         metrics = default;
+        if (_hasExplicitViewport && (OperatingSystem.IsBrowser() || OperatingSystem.IsAndroid() || OperatingSystem.IsIOS()))
+        {
+            var rect = new PortableRect(0, 0, _fallbackWidth, _fallbackHeight);
+            metrics = new PortableDisplayMetrics(rect, rect, rect);
+            return true;
+        }
+
         FerroEventLoop? loop = _provider.TryGetOrCreateEventLoop();
         if (loop is not null && !loop.IsDisposed)
         {
@@ -1356,15 +1632,22 @@ public sealed class FerroPopupService : IPortablePopupServiceRegistrar
             TransparentFramebuffer = request.IsTransparent,
         };
 
+        bool useSingleSurfaceOverlay =
+            OperatingSystem.IsBrowser() || OperatingSystem.IsAndroid() || OperatingSystem.IsIOS();
+
         FerroWpfWindowHost host;
-        if (_provider.IsAvailable)
+        if (!useSingleSurfaceOverlay && _provider.IsAvailable)
         {
             host = _provider.CreateWindowHost(
                 opts,
                 FerroHostWindowFlags.Popup | FerroHostWindowFlags.NonActivating);
             try
             {
-                _ = _provider.CreateCompositionTarget(host);
+                ILibreWpfCompositionTarget createdTarget = _provider.CreateCompositionTarget(host);
+                if (opts.TransparentFramebuffer && createdTarget is FerroWpfCompositionTarget ferroTarget)
+                {
+                    ferroTarget.SetClearColor(0x00000000u);
+                }
             }
             catch (FerroHostException)
             {
@@ -1376,12 +1659,14 @@ public sealed class FerroPopupService : IPortablePopupServiceRegistrar
             host = FerroWpfWindowHost.CreateSynthetic(id, _provider.TryGetSharedDispatcherPump(), opts);
         }
 
-        double scale = host.ScaleFactor > 0.0 ? host.ScaleFactor : 1.0;
+        double scale = useSingleSurfaceOverlay
+            ? (_provider.ActivePortableServices?.WindowActivation.PrimaryHost?.ScaleFactor is > 0.0 and var s ? s : 1.0)
+            : (host.ScaleFactor > 0.0 ? host.ScaleFactor : 1.0);
+        int dipX = (int)Math.Round(request.PopupScreenDeviceX / scale);
+        int dipY = (int)Math.Round(request.PopupScreenDeviceY / scale);
         if (request.PopupScreenDeviceX != 0 || request.PopupScreenDeviceY != 0)
         {
-            host.SetPosition(
-                (int)Math.Round(request.PopupScreenDeviceX / scale),
-                (int)Math.Round(request.PopupScreenDeviceY / scale));
+            host.SetPosition(dipX, dipY);
         }
 
         IFerroPresentationSourceAdapter? realSource = FerroPresentationSourceFactory.TryCreate(scale);
@@ -1391,7 +1676,11 @@ public sealed class FerroPopupService : IPortablePopupServiceRegistrar
             realSource.SetClientOrigin(request.PopupScreenDeviceX, request.PopupScreenDeviceY);
         }
 
-        var record = new PopupRecord(host, request, realSource);
+        var record = new PopupRecord(host, request, realSource, useSingleSurfaceOverlay)
+        {
+            OverlayOffsetX = (float)(request.PopupScreenDeviceX / scale),
+            OverlayOffsetY = (float)(request.PopupScreenDeviceY / scale),
+        };
         object key = realSource?.RawSource ?? record;
         lock (_gate)
         {
@@ -1405,17 +1694,31 @@ public sealed class FerroPopupService : IPortablePopupServiceRegistrar
     public bool TrySetPopupPosition(object presentationSource, int x, int y)
     {
         if (!TryGetRecord(presentationSource, out PopupRecord? record)) return false;
-        double scale = record.Host.ScaleFactor > 0.0 ? record.Host.ScaleFactor : 1.0;
+        double scale = record.IsOverlay
+            ? (_provider.ActivePortableServices?.WindowActivation.PrimaryHost?.ScaleFactor is > 0.0 and var s ? s : 1.0)
+            : (record.Host.ScaleFactor > 0.0 ? record.Host.ScaleFactor : 1.0);
+        record.OverlayOffsetX = (float)(x / scale);
+        record.OverlayOffsetY = (float)(y / scale);
         record.Host.SetPosition((int)Math.Round(x / scale), (int)Math.Round(y / scale));
         record.Source?.SetClientOrigin(x, y);
+        if (record.IsOverlay && record.Host.IsVisible)
+        {
+            _provider.ActivePortableServices?.WindowActivation.PrimaryHost?.MarkRenderDirty();
+        }
         return true;
     }
 
     public bool TrySetPopupSize(object presentationSource, int width, int height)
     {
         if (!TryGetRecord(presentationSource, out PopupRecord? record)) return false;
-        double scale = record.Host.ScaleFactor > 0.0 ? record.Host.ScaleFactor : 1.0;
+        double scale = record.IsOverlay
+            ? (_provider.ActivePortableServices?.WindowActivation.PrimaryHost?.ScaleFactor is > 0.0 and var s ? s : 1.0)
+            : (record.Host.ScaleFactor > 0.0 ? record.Host.ScaleFactor : 1.0);
         record.Host.SetClientSize(Math.Max(1.0, width / scale), Math.Max(1.0, height / scale));
+        if (record.IsOverlay && record.Host.IsVisible)
+        {
+            _provider.ActivePortableServices?.WindowActivation.PrimaryHost?.MarkRenderDirty();
+        }
         return true;
     }
 
@@ -1432,6 +1735,10 @@ public sealed class FerroPopupService : IPortablePopupServiceRegistrar
         {
             Interlocked.Increment(ref _visiblePopupCount);
         }
+        if (record.IsOverlay)
+        {
+            _provider.ActivePortableServices?.WindowActivation.PrimaryHost?.MarkRenderDirty();
+        }
         return true;
     }
 
@@ -1443,6 +1750,10 @@ public sealed class FerroPopupService : IPortablePopupServiceRegistrar
         if (wasVisible && !record.Host.IsVisible)
         {
             Interlocked.Decrement(ref _visiblePopupCount);
+        }
+        if (record.IsOverlay)
+        {
+            _provider.ActivePortableServices?.WindowActivation.PrimaryHost?.MarkRenderDirty();
         }
         return true;
     }
@@ -1557,6 +1868,36 @@ public sealed class FerroPopupService : IPortablePopupServiceRegistrar
         return false;
     }
 
+    internal void CollectVisibleOverlays(List<PortableOverlayVisual> destination)
+    {
+        destination.Clear();
+        if (Volatile.Read(ref _visiblePopupCount) <= 0)
+        {
+            return;
+        }
+
+        lock (_gate)
+        {
+            foreach (PopupRecord record in _popups.Values)
+            {
+                if (!record.IsOverlay || record.Host.IsDisposed || !record.Host.IsVisible)
+                {
+                    continue;
+                }
+
+                object? root = record.Source?.RootVisual ?? record.Host.RootVisual;
+                if (root is not null)
+                {
+                    destination.Add(new PortableOverlayVisual(
+                        root,
+                        record.OverlayOffsetX,
+                        record.OverlayOffsetY,
+                        record.IsHitTestable));
+                }
+            }
+        }
+    }
+
     internal void RenderDirtyPopups(double timestampSec)
     {
         if (Volatile.Read(ref _visiblePopupCount) <= 0)
@@ -1574,6 +1915,10 @@ public sealed class FerroPopupService : IPortablePopupServiceRegistrar
         for (int i = 0; i < snapshot.Length; i++)
         {
             PopupRecord record = snapshot[i];
+            if (record.IsOverlay)
+            {
+                continue;
+            }
             FerroWpfWindowHost host = record.Host;
             if (host.IsDisposed || !host.IsVisible)
             {
@@ -1607,6 +1952,10 @@ public sealed class FerroPopupService : IPortablePopupServiceRegistrar
         if (record.Host.IsVisible)
         {
             Interlocked.Decrement(ref _visiblePopupCount);
+            if (record.IsOverlay)
+            {
+                _provider.ActivePortableServices?.WindowActivation.PrimaryHost?.MarkRenderDirty();
+            }
         }
         record.Host.Dispose();
         return true;
@@ -1638,17 +1987,25 @@ public sealed class FerroPopupService : IPortablePopupServiceRegistrar
 
     private sealed class PopupRecord
     {
-        public PopupRecord(FerroWpfWindowHost host, PortablePopupCreateRequest request, IFerroPresentationSourceAdapter? source)
+        public PopupRecord(
+            FerroWpfWindowHost host,
+            PortablePopupCreateRequest request,
+            IFerroPresentationSourceAdapter? source,
+            bool isOverlay = false)
         {
             Host = host;
             Request = request;
             Source = source;
+            IsOverlay = isOverlay;
             IsHitTestable = true;
         }
 
         public FerroWpfWindowHost Host { get; }
         public PortablePopupCreateRequest Request { get; }
         public IFerroPresentationSourceAdapter? Source { get; }
+        public bool IsOverlay { get; }
+        public float OverlayOffsetX { get; set; }
+        public float OverlayOffsetY { get; set; }
         public bool IsHitTestable { get; set; }
     }
 }
@@ -1671,8 +2028,11 @@ public sealed class FerroWindowActivationBridge : IDisposable
     private readonly object _gate = new();
     private readonly Dictionary<object, FerroWpfWindowHost> _hostsByWindow = new(ReferenceEqualityComparer.Instance);
     private readonly List<FerroWpfWindowHost> _orderedHosts = new();
+    private readonly List<FerroWpfWindowHost> _hostScratch = new();
+    private readonly List<PortableOverlayVisual> _overlayScratch = new();
     private ulong _nextSyntheticWindowId = 0x2000_0000UL;
     private int _idleWorkPending;
+    private int _consecutiveNoopIdleFlushes;
     private bool _disposed;
 
     internal FerroWindowActivationBridge(FerroWpfBackendProvider provider, FerroPopupService popupService)
@@ -1701,6 +2061,7 @@ public sealed class FerroWindowActivationBridge : IDisposable
 
     /// <summary>
     /// Captures a PNG screenshot of the active primary FerroUI WPF window's live compositor surface.
+    /// Prefers the first visible non-disposed host so hidden helper windows (e.g. DevExpress) are skipped.
     /// </summary>
     public byte[] TryEncodePrimaryWindowPng()
     {
@@ -1710,10 +2071,22 @@ public sealed class FerroWindowActivationBridge : IDisposable
             for (int i = 0; i < _orderedHosts.Count; i++)
             {
                 FerroWpfWindowHost candidate = _orderedHosts[i];
-                if (!candidate.IsDisposed && candidate.FerroCompositionTarget is { HasNativeTarget: true })
+                if (!candidate.IsDisposed && candidate.IsVisible && candidate.FerroCompositionTarget is { HasNativeTarget: true })
                 {
                     host = candidate;
                     break;
+                }
+            }
+            if (host is null)
+            {
+                for (int i = 0; i < _orderedHosts.Count; i++)
+                {
+                    FerroWpfWindowHost candidate = _orderedHosts[i];
+                    if (!candidate.IsDisposed && candidate.FerroCompositionTarget is { HasNativeTarget: true })
+                    {
+                        host = candidate;
+                        break;
+                    }
                 }
             }
         }
@@ -1725,7 +2098,15 @@ public sealed class FerroWindowActivationBridge : IDisposable
 
         if (host.RootVisual is { } rv)
         {
-            target.SyncVisualTree(rv);
+            _popupService.CollectVisibleOverlays(_overlayScratch);
+            if (_overlayScratch.Count > 0)
+            {
+                target.SyncVisualTree(rv, CollectionsMarshal.AsSpan(_overlayScratch));
+            }
+            else
+            {
+                target.SyncVisualTree(rv);
+            }
         }
         target.SubmitAndRender(0.0);
         return target.EncodePng();
@@ -1873,7 +2254,11 @@ public sealed class FerroWindowActivationBridge : IDisposable
             host = (FerroWpfWindowHost)_provider.CreateWindowHost(options);
             try
             {
-                _ = _provider.CreateCompositionTarget(host);
+                ILibreWpfCompositionTarget createdTarget = _provider.CreateCompositionTarget(host);
+                if (options.TransparentFramebuffer && createdTarget is FerroWpfCompositionTarget ferroTarget)
+                {
+                    ferroTarget.SetClearColor(0x00000000u);
+                }
             }
             catch (FerroHostException)
             {
@@ -1914,8 +2299,10 @@ public sealed class FerroWindowActivationBridge : IDisposable
                 window,
                 () =>
                 {
-                    Interlocked.Exchange(ref _idleWorkPending, 1);
-                    host.MarkRenderDirty();
+                    if (Interlocked.Exchange(ref _idleWorkPending, 1) == 0)
+                    {
+                        _provider.TryGetSharedDispatcherPump()?.Wake();
+                    }
                 },
                 out idleReg);
             host.SetLifecycleRegistrations(mediaReg, idleReg);
@@ -1979,7 +2366,23 @@ public sealed class FerroWindowActivationBridge : IDisposable
         {
             lock (_gate)
             {
-                return _orderedHosts.Count > 0 ? _orderedHosts[0] : null;
+                for (int i = 0; i < _orderedHosts.Count; i++)
+                {
+                    FerroWpfWindowHost candidate = _orderedHosts[i];
+                    if (!candidate.IsDisposed && candidate.IsVisible)
+                    {
+                        return candidate;
+                    }
+                }
+                for (int i = 0; i < _orderedHosts.Count; i++)
+                {
+                    FerroWpfWindowHost candidate = _orderedHosts[i];
+                    if (!candidate.IsDisposed)
+                    {
+                        return candidate;
+                    }
+                }
+                return null;
             }
         }
     }
@@ -2049,9 +2452,19 @@ public sealed class FerroWindowActivationBridge : IDisposable
             return false;
         }
 
-        bool anyDirty = HasAnyDirtyHost() || _popupService.HasAnyDirtyVisiblePopup() || Volatile.Read(ref _idleWorkPending) != 0;
-        uint timeoutMs = (!allowBlockingWait || anyDirty) ? 0u : 8u;
-        _ = primaryHost.DoEvents(timeoutMs);
+        bool anyRenderDirty = HasAnyDirtyHost() || _popupService.HasAnyDirtyVisiblePopup();
+        bool idlePending = Volatile.Read(ref _idleWorkPending) != 0;
+        if (anyRenderDirty)
+        {
+            _consecutiveNoopIdleFlushes = 0;
+        }
+        bool allowZeroTimeoutForIdle = idlePending && _consecutiveNoopIdleFlushes < 2;
+        uint timeoutMs = (!allowBlockingWait || anyRenderDirty || allowZeroTimeoutForIdle) ? 0u : 8u;
+        int pumped = primaryHost.DoEvents(timeoutMs);
+        if (pumped > 0)
+        {
+            _consecutiveNoopIdleFlushes = 0;
+        }
 
         if (primaryHost.IsDisposed)
         {
@@ -2061,11 +2474,11 @@ public sealed class FerroWindowActivationBridge : IDisposable
         long tLoop0 = s_tracePerf ? Stopwatch.GetTimestamp() : 0;
         if (hasActivationService)
         {
-            FerroWpfWindowHost[] activeHosts = SnapshotHosts();
+            CopyHostsInto(_hostScratch);
             int tickCount = Environment.TickCount;
-            for (int i = 0; i < activeHosts.Length; i++)
+            for (int i = 0; i < _hostScratch.Count; i++)
             {
-                FerroWpfWindowHost h = activeHosts[i];
+                FerroWpfWindowHost h = _hostScratch[i];
                 if (h.IsDisposed || h.SourceWindow is null) continue;
                 activationService.TryPromoteDispatcherTimers(h.SourceWindow, tickCount);
             }
@@ -2076,12 +2489,20 @@ public sealed class FerroWindowActivationBridge : IDisposable
                 TryFlushDispatcherSafe(activationService, primaryHost.SourceWindow, "Render", null);
                 TryFlushDispatcherSafe(activationService, primaryHost.SourceWindow, "Background", BackgroundFlushTimeout);
                 int nowIdleTick = Environment.TickCount;
-                if (Interlocked.Exchange(ref _idleWorkPending, 0) != 0 ||
-                    !anyDirty ||
-                    unchecked(nowIdleTick - _stepLastIdleFlushTick) >= 16)
+                bool idleFlag = Interlocked.Exchange(ref _idleWorkPending, 0) != 0;
+                if (idleFlag ||
+                    (!anyRenderDirty && unchecked(nowIdleTick - _stepLastIdleFlushTick) >= 16))
                 {
                     _stepLastIdleFlushTick = nowIdleTick;
                     TryFlushDispatcherSafe(activationService, primaryHost.SourceWindow, "ApplicationIdle", IdleFlushTimeout);
+                    if (!HasAnyDirtyHost() && !_popupService.HasAnyDirtyVisiblePopup())
+                    {
+                        _consecutiveNoopIdleFlushes = Math.Min(_consecutiveNoopIdleFlushes + 1, 16);
+                    }
+                    else
+                    {
+                        _consecutiveNoopIdleFlushes = 0;
+                    }
                 }
 
                 if (activationService.TryIsWindowDisposed(primaryHost.SourceWindow, out bool postFlushDisposed) &&
@@ -2100,10 +2521,11 @@ public sealed class FerroWindowActivationBridge : IDisposable
         }
 
         bool tracePerf = s_tracePerf;
-        FerroWpfWindowHost[] hostsToRender = SnapshotHosts();
-        for (int i = 0; i < hostsToRender.Length; i++)
+        _popupService.CollectVisibleOverlays(_overlayScratch);
+        CopyHostsInto(_hostScratch);
+        for (int i = 0; i < _hostScratch.Count; i++)
         {
-            FerroWpfWindowHost h = hostsToRender[i];
+            FerroWpfWindowHost h = _hostScratch[i];
             if (h.IsDisposed || !h.IsVisible)
             {
                 continue;
@@ -2114,7 +2536,14 @@ public sealed class FerroWindowActivationBridge : IDisposable
                 long t0 = tracePerf ? Stopwatch.GetTimestamp() : 0;
                 if (h.RootVisual is { } rv)
                 {
-                    target.SyncVisualTree(rv);
+                    if (_overlayScratch.Count > 0 && ReferenceEquals(h, primaryHost))
+                    {
+                        target.SyncVisualTree(rv, CollectionsMarshal.AsSpan(_overlayScratch));
+                    }
+                    else
+                    {
+                        target.SyncVisualTree(rv);
+                    }
                 }
                 uint pendingCmds = target.PendingCommandCount;
                 long t1 = tracePerf ? Stopwatch.GetTimestamp() : 0;
@@ -2133,6 +2562,18 @@ public sealed class FerroWindowActivationBridge : IDisposable
 
         _popupService.RenderDirtyPopups(nowSec);
         return true;
+    }
+
+    private void CopyHostsInto(List<FerroWpfWindowHost> destination)
+    {
+        destination.Clear();
+        lock (_gate)
+        {
+            for (int i = 0; i < _orderedHosts.Count; i++)
+            {
+                destination.Add(_orderedHosts[i]);
+            }
+        }
     }
 
     private bool HasAnyDirtyHost()

@@ -14,6 +14,7 @@ namespace LibreWPF.FerroUI;
 public sealed class FerroWpfExternalHostSession : IDisposable
 {
     private readonly FerroWpfBackendProvider _provider;
+    private byte[] _frameBuffer = Array.Empty<byte>();
     private bool _disposed;
 
     private FerroWpfExternalHostSession(FerroWpfBackendProvider provider)
@@ -101,7 +102,7 @@ public sealed class FerroWpfExternalHostSession : IDisposable
     {
         if (PrimaryWindow is { } win)
         {
-            return win.ReadPixelsRgba(out width, out height, out stride);
+            return win.ReadPixelsRgbaInto(ref _frameBuffer, out width, out height, out stride);
         }
 
         width = 0;
@@ -154,7 +155,19 @@ public sealed class FerroWpfExternalHostSession : IDisposable
             F32_0 = x,
             F32_1 = y,
             I32_0 = buttonCode,
-            Flags = (pressed ? 1u : 0u) | ((modifiers & 0x3Fu) << 8),
+            Flags = (pressed ? 1u : 0u) | ((modifiers & 0x3Fu) << 4),
+        });
+
+    public void InjectTouch(float x, float y, uint phase, ulong pointerId = 1UL, uint modifiers = 0u)
+        => InjectSingle(new FerroHostEventRecord
+        {
+            Kind = FerroHostEventKind.Touch,
+            Window = PrimaryWindow?.NativeWindow?.Handle ?? 0UL,
+            F32_0 = x,
+            F32_1 = y,
+            F32_2 = 1f,
+            U64_0 = pointerId,
+            Flags = (phase & 0x0Fu) | ((modifiers & 0x3Fu) << 4),
         });
 
     public void InjectPointerWheel(float x, float y, float dx, float dy, uint modifiers = 0u)
@@ -176,7 +189,7 @@ public sealed class FerroWpfExternalHostSession : IDisposable
             Window = PrimaryWindow?.NativeWindow?.Handle ?? 0UL,
             I32_0 = ferroKey,
             I32_1 = ferroKey,
-            Flags = (pressed ? 1u : 0u) | ((modifiers & 0x3Fu) << 8),
+            Flags = (pressed ? 1u : 0u) | ((modifiers & 0x3Fu) << 4),
         });
 
     public void InjectText(string text)
@@ -186,15 +199,38 @@ public sealed class FerroWpfExternalHostSession : IDisposable
             return;
         }
 
-        Span<byte> utf8 = stackalloc byte[28];
-        int written = Encoding.UTF8.GetBytes(text.AsSpan(0, Math.Min(text.Length, 7)), utf8);
+        ulong winHandle = PrimaryWindow?.NativeWindow?.Handle ?? 0UL;
+        Span<byte> chunk = stackalloc byte[28];
+        Span<byte> runeBytes = stackalloc byte[4];
+        int chunkLen = 0;
+
+        foreach (Rune rune in text.EnumerateRunes())
+        {
+            int n = rune.EncodeToUtf8(runeBytes);
+            if (chunkLen + n > chunk.Length && chunkLen > 0)
+            {
+                EmitTextChunk(winHandle, chunk[..chunkLen]);
+                chunkLen = 0;
+            }
+            runeBytes[..n].CopyTo(chunk[chunkLen..]);
+            chunkLen += n;
+        }
+
+        if (chunkLen > 0)
+        {
+            EmitTextChunk(winHandle, chunk[..chunkLen]);
+        }
+    }
+
+    private void EmitTextChunk(ulong winHandle, ReadOnlySpan<byte> utf8)
+    {
         FerroHostEventRecord rec = new()
         {
             Kind = FerroHostEventKind.TextInput,
-            Window = PrimaryWindow?.NativeWindow?.Handle ?? 0UL,
-            TextLen = (uint)written,
+            Window = winHandle,
+            TextLen = (uint)utf8.Length,
         };
-        for (int i = 0; i < written; i++)
+        for (int i = 0; i < utf8.Length; i++)
         {
             rec.TextUtf8[i] = utf8[i];
         }
