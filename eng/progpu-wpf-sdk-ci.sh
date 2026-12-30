@@ -308,6 +308,8 @@ clean_preview_package_output
 rm -rf "${repo_root}/artifacts/packaging/Release/LibreWPF.Transport"
 
 echo "Staging exact ProGPU packages for the LibreWPF.Sdk feed..."
+stage_or_pack_progpu_project "external/ProGPU/src/ProGPU.Windowing.Abstractions/ProGPU.Windowing.Abstractions.csproj" "ProGPU.Windowing.Abstractions"
+stage_or_pack_progpu_project "external/ProGPU/src/ProGPU.Rendering.Abstractions/ProGPU.Rendering.Abstractions.csproj" "ProGPU.Rendering.Abstractions"
 stage_or_pack_progpu_project "external/ProGPU/src/ProGPU.Backend/ProGPU.Backend.csproj" "ProGPU.Backend"
 stage_or_pack_progpu_project "external/ProGPU/src/ProGPU.Backend.Dawn/ProGPU.Backend.Dawn.csproj" "ProGPU.Backend.Dawn"
 stage_or_pack_progpu_project "external/ProGPU/src/ProGPU.Native.Sdk/ProGPU.Native.Sdk.csproj" "ProGPU.Native.Sdk"
@@ -319,6 +321,8 @@ stage_or_pack_progpu_project "external/ProGPU/src/ProGPU.Transpiler/ProGPU.Trans
 stage_or_pack_progpu_project "external/ProGPU/src/ProGPU.Compute/ProGPU.Compute.csproj" "ProGPU.Compute"
 stage_or_pack_progpu_project "external/ProGPU/src/ProGPU.Vector/ProGPU.Vector.csproj" "ProGPU.Vector"
 stage_or_pack_progpu_project "external/ProGPU/src/ProGPU.Text/ProGPU.Text.csproj" "ProGPU.Text"
+stage_or_pack_progpu_project "external/ProGPU/src/ProGPU.RichText/ProGPU.RichText.csproj" "ProGPU.RichText"
+stage_or_pack_progpu_project "external/ProGPU/src/ProGPU.Fonts.Inter/ProGPU.Fonts.Inter.csproj" "ProGPU.Fonts.Inter"
 stage_or_pack_progpu_project "external/ProGPU/src/ProGPU.Scene/ProGPU.Scene.csproj" "ProGPU.Scene"
 stage_or_pack_progpu_project "external/ProGPU/src/ProGPU.Scene.Native/ProGPU.Scene.Native.csproj" "ProGPU.Scene.Native"
 stage_or_pack_progpu_project "external/ProGPU/src/ProGPU.Layout/ProGPU.Layout.csproj" "ProGPU.Layout"

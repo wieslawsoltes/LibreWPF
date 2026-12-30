@@ -252,6 +252,9 @@ jobs:
           LIBREWPF_PROGPU_PACKAGE_VERSION="${PROGPU_WPF_PROGPU_PACKAGE_VERSION}" \
           LIBREWPF_PACKAGE_OUTPUT="artifacts/packages/Release/FerroUI" \
             ./eng/librewpf-pack-ferroui.sh
+          # LibreWPF.Interop is already staged in NonShipping from the immutable ProGPU release;
+          # remove the duplicate copy so gh release create never sees a duplicate asset name.
+          rm -f "artifacts/packages/Release/FerroUI/LibreWPF.Interop.${PROGPU_WPF_DEV_PACKAGE_VERSION}.nupkg"
 
       - name: Validate complete NuGet upload size inventory
         run: python3 external/ProGPU/eng/progpu-verify-package-sizes.py artifacts/packages/Release/NonShipping artifacts/packages/Release/FerroUI
@@ -378,7 +381,7 @@ jobs:
               --source https://api.nuget.org/v3/index.json \
               --skip-duplicate
           done
-          for package_id in LibreWPF.Interop LibreWPF.Hosting LibreWPF.FerroUI LibreWPF.Sdk.WebAssembly; do
+          for package_id in LibreWPF.Hosting LibreWPF.FerroUI LibreWPF.Sdk.WebAssembly; do
             dotnet nuget push \
               "artifacts/packages/Release/FerroUI/${package_id}.${PROGPU_WPF_DEV_PACKAGE_VERSION}.nupkg" \
               --api-key "${NUGET_PUSH_API_KEY}" \

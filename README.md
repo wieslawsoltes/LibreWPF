@@ -148,6 +148,8 @@ Manual release dispatch uses the same build and validation path for recovery pub
 
 | Package | NuGet | Purpose |
 | --- | --- | --- |
+| `ProGPU.Windowing.Abstractions` | [![NuGet](https://img.shields.io/nuget/vpre/ProGPU.Windowing.Abstractions.svg)](https://www.nuget.org/packages/ProGPU.Windowing.Abstractions) | Backend-neutral windowing, input, monitor, clipboard, and platform surface abstractions. |
+| `ProGPU.Rendering.Abstractions` | [![NuGet](https://img.shields.io/nuget/vpre/ProGPU.Rendering.Abstractions.svg)](https://www.nuget.org/packages/ProGPU.Rendering.Abstractions) | Backend-neutral rendering device, swapchain, and frame composition abstractions. |
 | `ProGPU.Backend` | [![NuGet](https://img.shields.io/nuget/vpre/ProGPU.Backend.svg)](https://www.nuget.org/packages/ProGPU.Backend) | WebGPU device, swapchain, Silk.NET windowing, and platform backend services. |
 | `ProGPU.Backend.Native` | [![NuGet](https://img.shields.io/nuget/vpre/ProGPU.Backend.Native.svg)](https://www.nuget.org/packages/ProGPU.Backend.Native) | Managed bindings and RID-specific C++ retained compositor/native backend assets used by the MIL replacement. |
 | `ProGPU.Backend.Dx12` | [![NuGet](https://img.shields.io/nuget/vpre/ProGPU.Backend.Dx12.svg)](https://www.nuget.org/packages/ProGPU.Backend.Dx12) | Optional Windows shader compiler runtime selected through [explicit SDK compiler configuration](docs/wpf-dx12-compiler.md). |
@@ -160,6 +162,8 @@ Manual release dispatch uses the same build and validation path for recovery pub
 | `ProGPU.Compute` | [![NuGet](https://img.shields.io/nuget/vpre/ProGPU.Compute.svg)](https://www.nuget.org/packages/ProGPU.Compute) | Compute pipeline helpers for GPU effects, indexes, and acceleration structures. |
 | `ProGPU.Vector` | [![NuGet](https://img.shields.io/nuget/vpre/ProGPU.Vector.svg)](https://www.nuget.org/packages/ProGPU.Vector) | Vector paths, geometry, brushes, pens, and rasterization data models. |
 | `ProGPU.Text` | [![NuGet](https://img.shields.io/nuget/vpre/ProGPU.Text.svg)](https://www.nuget.org/packages/ProGPU.Text) | Text layout, glyph metrics, and GPU-ready text rendering helpers. |
+| `ProGPU.RichText` | [![NuGet](https://img.shields.io/nuget/vpre/ProGPU.RichText.svg)](https://www.nuget.org/packages/ProGPU.RichText) | Rich-text document model, inline runs, paragraphs, and styled text helpers. |
+| `ProGPU.Fonts.Inter` | [![NuGet](https://img.shields.io/nuget/vpre/ProGPU.Fonts.Inter.svg)](https://www.nuget.org/packages/ProGPU.Fonts.Inter) | Bundled Inter fallback font assets for portable text rendering. |
 | `ProGPU.Scene` | [![NuGet](https://img.shields.io/nuget/vpre/ProGPU.Scene.svg)](https://www.nuget.org/packages/ProGPU.Scene) | Scene graph, compositor commands, retained visuals, effects, and presentation primitives. |
 | `ProGPU.Scene.Native` | [![NuGet](https://img.shields.io/nuget/vpre/ProGPU.Scene.Native.svg)](https://www.nuget.org/packages/ProGPU.Scene.Native) | Typed retained scene compiler targeting the native C++ scene ABI. |
 | `ProGPU.Layout` | [![NuGet](https://img.shields.io/nuget/vpre/ProGPU.Layout.svg)](https://www.nuget.org/packages/ProGPU.Layout) | Measure/arrange layout substrate shared by ProGPU UI adapters. |

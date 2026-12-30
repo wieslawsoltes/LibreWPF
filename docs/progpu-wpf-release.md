@@ -24,6 +24,8 @@ the exact pinned commits required by the existing immutable package audit.
 ## NuGet Packages
 
 - `LibreWPF.Transport`
+- `ProGPU.Windowing.Abstractions`
+- `ProGPU.Rendering.Abstractions`
 - `ProGPU.Backend`
 - `ProGPU.Backend.Native`
 - `ProGPU.Backend.Dx12` (optional Windows compiler runtime)
@@ -35,6 +37,8 @@ the exact pinned commits required by the existing immutable package audit.
 - `ProGPU.Compute`
 - `ProGPU.Vector`
 - `ProGPU.Text`
+- `ProGPU.RichText`
+- `ProGPU.Fonts.Inter`
 - `ProGPU.Scene`
 - `ProGPU.Scene.Native`
 - `ProGPU.Layout`

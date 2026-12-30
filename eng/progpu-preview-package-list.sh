@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 
 progpu_preview_runtime_package_ids=(
+  ProGPU.Windowing.Abstractions
+  ProGPU.Rendering.Abstractions
   ProGPU.Backend
   ProGPU.Backend.Dawn
   ProGPU.Native.Sdk
@@ -12,6 +14,8 @@ progpu_preview_runtime_package_ids=(
   ProGPU.Compute
   ProGPU.Vector
   ProGPU.Text
+  ProGPU.RichText
+  ProGPU.Fonts.Inter
   ProGPU.Scene
   ProGPU.Scene.Native
   ProGPU.Layout
