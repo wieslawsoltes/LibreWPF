@@ -153,6 +153,12 @@ internal static class ProGpuWpfSdkPortableBootstrap
     [global::System.Runtime.CompilerServices.MethodImpl(global::System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
     private static void InitializeFerroUiWpf()
     {
+        // FerroUI renders into its own compositor target rather than a Win32 DWM Mica surface;
+        // ensure PresentationFramework.Fluent paints opaque WindowBackground on Windows 11.
+        if (!global::System.AppContext.TryGetSwitch("Switch.System.Windows.Appearance.DisableFluentThemeWindowBackdrop", out _))
+        {
+            global::System.AppContext.SetSwitch("Switch.System.Windows.Appearance.DisableFluentThemeWindowBackdrop", true);
+        }
 #if __ANDROID__
         ExtractAndroidBundledFonts();
 #endif

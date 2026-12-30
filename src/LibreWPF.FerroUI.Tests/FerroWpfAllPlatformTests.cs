@@ -160,6 +160,21 @@ public sealed class FerroWpfAllPlatformTests
         Assert.InRange(host.Height, 914.0, 915.0);
     }
 
+    [Fact]
+    public void BootstrapDisablesFluentDwmBackdropByDefaultForOpaqueWindows11Rendering()
+    {
+        const string switchName = "Switch.System.Windows.Appearance.DisableFluentThemeWindowBackdrop";
+        FerroWpfPlatform.Bootstrap("Headless", "VelloCpu");
+        try
+        {
+            Assert.True(AppContext.TryGetSwitch(switchName, out bool disabled) && disabled);
+        }
+        finally
+        {
+            FerroWpfPlatform.Unregister();
+        }
+    }
+
     private sealed class SimpleBoxVisual(double w, double h) : ProGPU.Wpf.Interop.IPortableVisualBoundsSource
     {
         public bool TryGetPortableVisualBounds(out ProGPU.Wpf.Interop.PortableVisualBounds bounds)
