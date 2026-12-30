@@ -16,6 +16,7 @@ public sealed class FerroWpfResourceCache : ILibreWpfResourceResolver, IDisposab
 {
     private readonly FerroRenderer? _renderer;
     private readonly Dictionary<object, CachedBitmap> _bitmaps = new(ReferenceEqualityComparer.Instance);
+    private readonly Dictionary<object, CachedBitmap> _dynamicBitmaps = new(ReferenceEqualityComparer.Instance);
     private readonly Dictionary<object, StampedGeometry> _geometries = new(ReferenceEqualityComparer.Instance);
     private readonly Dictionary<object, StampedGlyphRun> _glyphRuns = new(ReferenceEqualityComparer.Instance);
     private readonly Dictionary<object, FerroFont> _fontsByKey = new(ReferenceEqualityComparer.Instance);
@@ -169,6 +170,81 @@ public sealed class FerroWpfResourceCache : ILibreWpfResourceResolver, IDisposab
         }
 
         return false;
+    }
+
+    public bool TryUploadDynamicRgba(
+        object ownerKey,
+        uint width,
+        uint height,
+        ReadOnlySpan<byte> rgba8,
+        out ulong bitmapHandle)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        bitmapHandle = 0UL;
+        if (ownerKey is null || _renderer is null || _renderer.IsDisposed || width == 0u || height == 0u)
+        {
+            return false;
+        }
+
+        uint stride = checked(width * 4u);
+        int required = checked((int)(stride * height));
+        if (rgba8.Length < required)
+        {
+            return false;
+        }
+
+        if (_dynamicBitmaps.TryGetValue(ownerKey, out CachedBitmap? previous) && previous is not null)
+        {
+            if (!previous.Bitmap.IsDisposed)
+            {
+                _pendingRetirements.Add(previous.Bitmap);
+            }
+            _dynamicBitmaps.Remove(ownerKey);
+        }
+
+        try
+        {
+            FerroBitmap created = _renderer.CreateBitmapRgba(width, height, stride, rgba8[..required]);
+            _dynamicBitmaps[ownerKey] = new CachedBitmap(created, width, height);
+            bitmapHandle = created.Handle;
+            return true;
+        }
+        catch (FerroHostException)
+        {
+            return false;
+        }
+    }
+
+    public bool TryRenderVisualToRgba(
+        object visual,
+        uint width,
+        uint height,
+        Span<byte> rgba8)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        if (visual is null || width == 0u || height == 0u || rgba8.Length < checked((int)(width * height * 4u)))
+        {
+            return false;
+        }
+
+        FerroWpfBackendProvider? provider = FerroWpfPlatform.CurrentProvider;
+        if (provider is null || !provider.IsAvailable)
+        {
+            return false;
+        }
+
+        try
+        {
+            using ILibreWpfCompositionTarget target = provider.CreateOffscreenCompositionTarget(width, height, 1f);
+            target.DrawingSink.SetClearColor(0u);
+            target.SyncVisualTree(visual);
+            target.SubmitAndRender(0.0);
+            return target.TryReadPixelsRgba(rgba8, out uint rw, out uint rh, out _) && rw == width && rh == height;
+        }
+        catch (FerroHostException)
+        {
+            return false;
+        }
     }
 
     public bool TryResolveGeometry(PortableGeometryPath geometryPath, out ulong geometryHandle)
@@ -1483,6 +1559,13 @@ public sealed class FerroWpfResourceCache : ILibreWpfResourceResolver, IDisposab
             entry.Bitmap.Dispose();
         }
         _bitmaps.Clear();
+
+        foreach (CachedBitmap entry in _dynamicBitmaps.Values)
+        {
+            entry.Subscription?.Dispose();
+            entry.Bitmap.Dispose();
+        }
+        _dynamicBitmaps.Clear();
 
         foreach (StampedGeometry geom in _geometries.Values)
         {

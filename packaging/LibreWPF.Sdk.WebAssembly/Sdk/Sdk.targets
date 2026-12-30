@@ -62,4 +62,21 @@
       </EmbeddedResource>
     </ItemGroup>
   </Target>
+
+  <!-- Stage opt-in app Content files (Images/, Photos/, media/, etc.) into Emscripten MEMFS
+       at startup so WPF apps using DirectoryInfo / FileStream on relative paths work in Browser WASM. -->
+  <Target Name="_LibreWpfStageBrowserVfsContent"
+          BeforeTargets="AssignTargetPaths;PrepareResourceNames;CoreCompile"
+          Condition="'$(LibreWpfBrowserEmbedContentToVfs)' == 'true'">
+    <ItemGroup>
+      <_LibreWpfVfsContentItem Include="@(Content)"
+                                Condition="'%(Content.Identity)' != '' And !$([System.String]::Copy('%(Content.Identity)').StartsWith('wwwroot')) And !$([System.String]::Copy('%(Content.Identity)').ToLowerInvariant().Contains('librewpf.transport')) And Exists('%(Content.FullPath)')" />
+      <EmbeddedResource Include="@(_LibreWpfVfsContentItem)" Condition="'%(_LibreWpfVfsContentItem.Link)' != ''">
+        <LogicalName>LibreWPF.VfsContent.$([System.String]::Copy('%(_LibreWpfVfsContentItem.Link)').Replace('\', '/'))</LogicalName>
+      </EmbeddedResource>
+      <EmbeddedResource Include="@(_LibreWpfVfsContentItem)" Condition="'%(_LibreWpfVfsContentItem.Link)' == ''">
+        <LogicalName>LibreWPF.VfsContent.$([System.String]::Copy('%(_LibreWpfVfsContentItem.RelativeDir)%(_LibreWpfVfsContentItem.Filename)%(_LibreWpfVfsContentItem.Extension)').Replace('\', '/'))</LogicalName>
+      </EmbeddedResource>
+    </ItemGroup>
+  </Target>
 </Project>

@@ -6,7 +6,7 @@ on:
       version:
         description: NuGet package version to build.
         required: true
-        default: 0.1.0-preview.74
+        default: 0.1.0-preview.75
       progpu_version:
         description: Exact immutable ProGPU package version consumed by LibreWPF.
         required: true
@@ -246,8 +246,15 @@ jobs:
       - name: Verify clean release provenance
         run: PROGPU_WPF_PREVIEW_RELEASE_REQUIRE_CLEAN_SOURCE=1 ./eng/progpu-preview-release-verify.sh
 
+      - name: Pack LibreWPF FerroUI and WebAssembly SDK packages
+        run: |
+          LIBREWPF_PACKAGE_VERSION="${PROGPU_WPF_DEV_PACKAGE_VERSION}" \
+          LIBREWPF_PROGPU_PACKAGE_VERSION="${PROGPU_WPF_PROGPU_PACKAGE_VERSION}" \
+          LIBREWPF_PACKAGE_OUTPUT="artifacts/packages/Release/FerroUI" \
+            ./eng/librewpf-pack-ferroui.sh
+
       - name: Validate complete NuGet upload size inventory
-        run: python3 external/ProGPU/eng/progpu-verify-package-sizes.py artifacts/packages/Release/NonShipping
+        run: python3 external/ProGPU/eng/progpu-verify-package-sizes.py artifacts/packages/Release/NonShipping artifacts/packages/Release/FerroUI
 
       - name: Upload preview packages
         uses: actions/upload-artifact@v4
@@ -260,6 +267,13 @@ jobs:
             artifacts/packages/Release/NonShipping/*.sha256
             artifacts/packages/Release/NonShipping/README.md
             artifacts/packages/Release/NonShipping/NuGet.config
+          if-no-files-found: error
+
+      - name: Upload FerroUI and WebAssembly SDK packages
+        uses: actions/upload-artifact@v4
+        with:
+          name: librewpf-ferroui-packages-${{ env.PROGPU_WPF_DEV_PACKAGE_VERSION }}
+          path: artifacts/packages/Release/FerroUI/*.nupkg
           if-no-files-found: error
 
   windows-anycpu-smoke:
@@ -315,6 +329,12 @@ jobs:
           name: librewpf-packages-${{ needs.preview.outputs.version }}
           path: artifacts/packages/Release/NonShipping
 
+      - name: Download validated FerroUI and WebAssembly SDK packages
+        uses: actions/download-artifact@v4
+        with:
+          name: librewpf-ferroui-packages-${{ needs.preview.outputs.version }}
+          path: artifacts/packages/Release/FerroUI
+
       - name: Authenticate with NuGet.org Trusted Publishing (OIDC)
         id: nuget_login
         if: ${{ (github.event_name == 'workflow_dispatch' && inputs.publish) || startsWith(github.ref, 'refs/tags/librewpf-v') }}
@@ -358,6 +378,13 @@ jobs:
               --source https://api.nuget.org/v3/index.json \
               --skip-duplicate
           done
+          for package_id in LibreWPF.Interop LibreWPF.Hosting LibreWPF.FerroUI LibreWPF.Sdk.WebAssembly; do
+            dotnet nuget push \
+              "artifacts/packages/Release/FerroUI/${package_id}.${PROGPU_WPF_DEV_PACKAGE_VERSION}.nupkg" \
+              --api-key "${NUGET_PUSH_API_KEY}" \
+              --source https://api.nuget.org/v3/index.json \
+              --skip-duplicate
+          done
 
       - name: Create GitHub Release
         if: ${{ startsWith(github.ref, 'refs/tags/librewpf-v') }}
@@ -366,6 +393,7 @@ jobs:
         run: |
           gh release create "${GITHUB_REF_NAME}" \
             artifacts/packages/Release/NonShipping/*.nupkg \
+            artifacts/packages/Release/FerroUI/*.nupkg \
             artifacts/packages/Release/NonShipping/*.json \
             artifacts/packages/Release/NonShipping/*.tar.gz \
             artifacts/packages/Release/NonShipping/*.sha256 \

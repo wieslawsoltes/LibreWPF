@@ -167,6 +167,11 @@ namespace System.Windows.Media
             ref Matrix3D viewProjMatrix, 
             ref Rect3D originalBox)
         {
+            if (PortableGeometryOperationsBridge.IsPortable || !OperatingSystem.IsWindows())
+            {
+                return ProjectBoundsPortable(ref viewProjMatrix, ref originalBox);
+            }
+
             D3DMATRIX viewProjFloatMatrix = CompositionResourceManager.Matrix3DToD3DMATRIX(viewProjMatrix);
             MILRect3D originalBoxFloat = new MILRect3D(ref originalBox);
             MilRectF outRect = new MilRectF();
@@ -191,6 +196,110 @@ namespace System.Windows.Media
                     outRect.Bottom - outRect.Top
                     );
             }
+        }
+
+        private static Rect ProjectBoundsPortable(
+            ref Matrix3D m,
+            ref Rect3D box)
+        {
+            if (box.IsEmpty)
+            {
+                return Rect.Empty;
+            }
+
+            double x0 = box.X;
+            double y0 = box.Y;
+            double z0 = box.Z;
+            double x1 = x0 + box.SizeX;
+            double y1 = y0 + box.SizeY;
+            double z1 = z0 + box.SizeZ;
+
+            Span<double> cx = stackalloc double[8];
+            Span<double> cy = stackalloc double[8];
+            Span<double> cw = stackalloc double[8];
+
+            for (int i = 0; i < 8; i++)
+            {
+                double x = (i & 1) == 0 ? x0 : x1;
+                double y = (i & 2) == 0 ? y0 : y1;
+                double z = (i & 4) == 0 ? z0 : z1;
+                cx[i] = x * m.M11 + y * m.M21 + z * m.M31 + m.OffsetX;
+                cy[i] = x * m.M12 + y * m.M22 + z * m.M32 + m.OffsetY;
+                cw[i] = x * m.M14 + y * m.M24 + z * m.M34 + m.M44;
+            }
+
+            const double NearW = 1e-6;
+            double minX = double.PositiveInfinity;
+            double minY = double.PositiveInfinity;
+            double maxX = double.NegativeInfinity;
+            double maxY = double.NegativeInfinity;
+            bool anyValid = false;
+
+            for (int i = 0; i < 8; i++)
+            {
+                if (cw[i] > NearW)
+                {
+                    double px = cx[i] / cw[i];
+                    double py = cy[i] / cw[i];
+                    if (double.IsFinite(px) && double.IsFinite(py))
+                    {
+                        if (px < minX) minX = px;
+                        if (px > maxX) maxX = px;
+                        if (py < minY) minY = py;
+                        if (py > maxY) maxY = py;
+                        anyValid = true;
+                    }
+                }
+            }
+
+            // Clip any of the 12 cube edges that cross the w = NearW plane so behind-camera vertices
+            // expand bounds accurately without inverting projection signs.
+            for (int a = 0; a < 8; a++)
+            {
+                bool aIn = cw[a] > NearW;
+                for (int bit = 1; bit <= 4; bit <<= 1)
+                {
+                    if ((a & bit) != 0)
+                    {
+                        continue;
+                    }
+
+                    int b = a | bit;
+                    bool bIn = cw[b] > NearW;
+                    if (aIn == bIn)
+                    {
+                        continue;
+                    }
+
+                    double denom = cw[b] - cw[a];
+                    if (Math.Abs(denom) <= 1e-12)
+                    {
+                        continue;
+                    }
+
+                    double t = (NearW - cw[a]) / denom;
+                    double px = (cx[a] + t * (cx[b] - cx[a])) / NearW;
+                    double py = (cy[a] + t * (cy[b] - cy[a])) / NearW;
+                    if (double.IsFinite(px) && double.IsFinite(py))
+                    {
+                        if (px < minX) minX = px;
+                        if (px > maxX) maxX = px;
+                        if (py < minY) minY = py;
+                        if (py > maxY) maxY = py;
+                        anyValid = true;
+                    }
+                }
+            }
+
+            if (!anyValid ||
+                !double.IsFinite(minX) || !double.IsFinite(minY) ||
+                !double.IsFinite(maxX) || !double.IsFinite(maxY) ||
+                minX >= maxX || minY >= maxY)
+            {
+                return Rect.Empty;
+            }
+
+            return new Rect(minX, minY, maxX - minX, maxY - minY);
         }
     }
 }
