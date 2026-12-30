@@ -1255,12 +1255,18 @@ public sealed class FerroWpfWindowHost : ILibreWpfWindowHost
     public void NotifyExternalResize(uint physicalWidth, uint physicalHeight, float scaleFactor)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
+        uint pw = Math.Max(1u, physicalWidth);
+        uint ph = Math.Max(1u, physicalHeight);
         float s = float.IsFinite(scaleFactor) && scaleFactor is > 0f and <= 8f ? scaleFactor : 1f;
         _scaleFactor = s;
-        _width = Math.Max(1.0, physicalWidth / (double)s);
-        _height = Math.Max(1.0, physicalHeight / (double)s);
-        _compositionTarget?.Resize(Math.Max(1u, physicalWidth), Math.Max(1u, physicalHeight), s);
+        _width = Math.Max(1.0, pw / (double)s);
+        _height = Math.Max(1.0, ph / (double)s);
+        _window?.SetSize((float)_width, (float)_height);
+        _compositionTarget?.Resize(pw, ph, s);
+        _presentationSource?.SetDeviceScale(s, s);
+        _presentationSource?.SetClientSize(_width, _height);
         MarkRenderDirty();
+        Resized?.Invoke(new LibreWpfResizeEvent((float)_width, (float)_height, (int)pw, (int)ph, 0u));
     }
 
     public byte[] ReadPixelsRgba(out uint width, out uint height, out uint stride)

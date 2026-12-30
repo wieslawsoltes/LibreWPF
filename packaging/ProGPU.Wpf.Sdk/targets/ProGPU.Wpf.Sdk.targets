@@ -76,7 +76,7 @@
     <PackageReference Include="StbImageSharp" VersionOverride="$(ProGpuWpfStbImageSharpVersion)" />
   </ItemGroup>
 
-  <PropertyGroup Condition="'$(ProGpuWpfUsePortableFrameworkReferences)' == 'true' And '$(ProGpuWpfEnablePortableBootstrap)' == 'true' And ('$(OutputType)' == 'Exe' Or '$(OutputType)' == 'WinExe') And '$(UsingMicrosoftNETSdkWeb)' != 'true'">
+  <PropertyGroup Condition="'$(ProGpuWpfUsePortableFrameworkReferences)' == 'true' And '$(ProGpuWpfEnablePortableBootstrap)' == 'true' And ('$(OutputType)' == 'Exe' Or '$(OutputType)' == 'WinExe' Or '$(AndroidApplication)' == 'true') And '$(UsingMicrosoftNETSdkWeb)' != 'true'">
     <!-- The SDK's default markup property is not proof that a Forms-only or
          explicitly headless project requested WPF activation. -->
     <_ProGpuWpfSdkBootstrapWpf Condition="'$(UseWPF)' == 'true' Or ('$(UseWPF)' == '' And '$(UseWindowsForms)' != 'true' And '$(ProGpuWpfUseWpfMarkup)' == 'true')">true</_ProGpuWpfSdkBootstrapWpf>
@@ -586,14 +586,26 @@
         Remove="$(_ProGpuWpfManagedTransportRuntimeRoot)PresentationCore.dll"
         Condition="'$(RuntimeIdentifier)' != '' And $([System.String]::Copy('$(RuntimeIdentifier)').StartsWith('win'))" />
       <_ProGpuWpfManagedTransportDependencyRuntimeAsset
-        Remove="$(_ProGpuWpfManagedTransportRuntimeRoot)PresentationFramework.Aero.dll;$(_ProGpuWpfManagedTransportRuntimeRoot)PresentationFramework.Aero2.dll;$(_ProGpuWpfManagedTransportRuntimeRoot)PresentationFramework.AeroLite.dll;$(_ProGpuWpfManagedTransportRuntimeRoot)PresentationFramework.Classic.dll;$(_ProGpuWpfManagedTransportRuntimeRoot)PresentationFramework.Luna.dll;$(_ProGpuWpfManagedTransportRuntimeRoot)PresentationFramework.Royale.dll;$(_ProGpuWpfManagedTransportRuntimeRoot)System.Windows.Controls.Ribbon.dll"
+        Remove="$(_ProGpuWpfManagedTransportRuntimeRoot)PresentationFramework.Aero.dll;$(_ProGpuWpfManagedTransportRuntimeRoot)PresentationFramework.AeroLite.dll;$(_ProGpuWpfManagedTransportRuntimeRoot)PresentationFramework.Classic.dll;$(_ProGpuWpfManagedTransportRuntimeRoot)PresentationFramework.Luna.dll;$(_ProGpuWpfManagedTransportRuntimeRoot)PresentationFramework.Royale.dll"
         Condition="'$(LibreWpfThemes)' == 'Fluent'" />
+      <_ProGpuWpfManagedTransportDependencyRuntimeAsset
+        Remove="$(_ProGpuWpfManagedTransportRuntimeRoot)System.Printing.dll"
+        Condition="'$(_LibreWpfIsMobileOrBrowser)' == 'true'" />
       <_ProGpuWpfManagedTransportDependencyRuntimeAsset
         Remove="$(_ProGpuWpfManagedTransportRuntimeRoot)System.Private.Windows.Core.dll"
         Condition="'$(ProGpuWpfUsePortableWinFormsCompat)' == 'true' And '$(ProGpuWpfUseLibreWinForms)' == 'true' And '$(ProGpuWpfUseCanonicalLibreWinForms)' == 'true'" />
+      <!-- When LibreWpfThemes=Fluent (default on mobile/browser), also remove pruned legacy themes
+           from RuntimeCopyLocalItems so ILLink and APK/WASM packaging drop them completely. -->
       <RuntimeCopyLocalItems
+        Remove="@(RuntimeCopyLocalItems)"
+        Condition="'$(LibreWpfThemes)' == 'Fluent' And ('%(RuntimeCopyLocalItems.Filename)' == 'PresentationFramework.Aero' Or '%(RuntimeCopyLocalItems.Filename)' == 'PresentationFramework.AeroLite' Or '%(RuntimeCopyLocalItems.Filename)' == 'PresentationFramework.Classic' Or '%(RuntimeCopyLocalItems.Filename)' == 'PresentationFramework.Luna' Or '%(RuntimeCopyLocalItems.Filename)' == 'PresentationFramework.Royale')" />
+      <!-- Deduplicate by assembly filename (not just full path) so Android/iOS/WASM ILLink never receives duplicates. -->
+      <_ProGpuWpfExistingRuntimeFileName Include="@(RuntimeCopyLocalItems->'%(Filename)%(Extension)')" />
+      <_ProGpuWpfManagedTransportMissingRuntimeAsset
         Include="@(_ProGpuWpfManagedTransportDependencyRuntimeAsset)"
-        Exclude="@(RuntimeCopyLocalItems)">
+        Condition="'%(Filename)%(Extension)' != '' And !$([System.String]::Copy(';@(_ProGpuWpfExistingRuntimeFileName);').Contains(';%(Filename)%(Extension);'))" />
+      <RuntimeCopyLocalItems
+        Include="@(_ProGpuWpfManagedTransportMissingRuntimeAsset)">
         <NuGetPackageId>$(ProGpuWpfManagedPackageId)</NuGetPackageId>
         <NuGetPackageVersion>$(ProGpuWpfManagedPackageVersion)</NuGetPackageVersion>
         <AssetType>runtime</AssetType>
@@ -636,8 +648,11 @@
     <ItemGroup>
       <_ProGpuWpfManagedTransportRuntimeAsset Include="$(_ProGpuWpfManagedTransportRuntimeRoot)*.dll" />
       <_ProGpuWpfManagedTransportRuntimeAsset
-        Remove="$(_ProGpuWpfManagedTransportRuntimeRoot)PresentationFramework.Aero.dll;$(_ProGpuWpfManagedTransportRuntimeRoot)PresentationFramework.Aero2.dll;$(_ProGpuWpfManagedTransportRuntimeRoot)PresentationFramework.AeroLite.dll;$(_ProGpuWpfManagedTransportRuntimeRoot)PresentationFramework.Classic.dll;$(_ProGpuWpfManagedTransportRuntimeRoot)PresentationFramework.Luna.dll;$(_ProGpuWpfManagedTransportRuntimeRoot)PresentationFramework.Royale.dll;$(_ProGpuWpfManagedTransportRuntimeRoot)System.Windows.Controls.Ribbon.dll"
+        Remove="$(_ProGpuWpfManagedTransportRuntimeRoot)PresentationFramework.Aero.dll;$(_ProGpuWpfManagedTransportRuntimeRoot)PresentationFramework.AeroLite.dll;$(_ProGpuWpfManagedTransportRuntimeRoot)PresentationFramework.Classic.dll;$(_ProGpuWpfManagedTransportRuntimeRoot)PresentationFramework.Luna.dll;$(_ProGpuWpfManagedTransportRuntimeRoot)PresentationFramework.Royale.dll"
         Condition="'$(LibreWpfThemes)' == 'Fluent'" />
+      <_ProGpuWpfManagedTransportRuntimeAsset
+        Remove="$(_ProGpuWpfManagedTransportRuntimeRoot)System.Printing.dll"
+        Condition="'$(_LibreWpfIsMobileOrBrowser)' == 'true'" />
       <_ProGpuWpfManagedTransportRuntimeAsset
         Remove="$(_ProGpuWpfManagedTransportRuntimeRoot)System.Private.Windows.Core.dll"
         Condition="'$(ProGpuWpfUsePortableWinFormsCompat)' == 'true' And '$(ProGpuWpfUseLibreWinForms)' == 'true' And '$(ProGpuWpfUseCanonicalLibreWinForms)' == 'true'" />
@@ -661,7 +676,7 @@
   <Target Name="_ProGpuWpfSdkPublishManagedTransportRuntimeAssets"
           DependsOnTargets="_ProGpuWpfSdkPreserveManagedTransportRuntimeAssetsInDependencyFile"
           AfterTargets="ComputeFilesToPublish"
-          Condition="'$(ProGpuWpfUsePortableFrameworkReferences)' == 'true' And '$(ProGpuWpfReferenceMode)' == 'Package'">
+          Condition="'$(ProGpuWpfUsePortableFrameworkReferences)' == 'true' And '$(ProGpuWpfReferenceMode)' == 'Package' And '$(_LibreWpfIsMobileOrBrowser)' != 'true'">
     <ItemGroup>
       <ResolvedFileToPublish
         Include="@(_ProGpuWpfManagedTransportDependencyRuntimeAsset)"
@@ -925,6 +940,97 @@
     <Copy SourceFiles="@(_ProGpuWpfWin32CompatShim)"
           DestinationFiles="@(_ProGpuWpfWin32CompatShim->'%(TargetPath)')"
           SkipUnchangedFiles="true" />
+  </Target>
+
+  <!-- Prevent .NET Android implicit global usings (Android.App.Application, Android.Widget.Button, etc.)
+       from colliding with unmodified WPF source files; Android Activity files import Android.* explicitly. -->
+  <ItemGroup Condition="'$(_LibreWpfIsAndroid)' == 'true' And '$(UseWPF)' == 'true'">
+    <Using Remove="Android.App" />
+    <Using Remove="Android.Content" />
+    <Using Remove="Android.Graphics" />
+    <Using Remove="Android.OS" />
+    <Using Remove="Android.Views" />
+    <Using Remove="Android.Widget" />
+  </ItemGroup>
+
+  <!-- Root BCL and WPF reflection assemblies required by WPF BAML/XAML DeferrableContent under ILLink partial trimming. -->
+  <ItemGroup Condition="'$(_LibreWpfIsMobileOrBrowser)' == 'true' And '$(UseWPF)' == 'true'">
+    <TrimmerRootAssembly Include="System.ComponentModel.TypeConverter" RootMode="All" />
+    <TrimmerRootAssembly Include="System.ObjectModel" RootMode="All" />
+    <TrimmerRootAssembly Include="System.Collections.Specialized" RootMode="All" />
+    <TrimmerRootAssembly Include="System.Printing" RootMode="All" />
+    <TrimmerRootAssembly Include="ReachFramework" RootMode="All" />
+    <TrimmerRootAssembly Include="PresentationFramework.Fluent" RootMode="All" />
+    <TrimmerRootAssembly Include="PresentationFramework.Aero2" RootMode="All" />
+    <TrimmerRootAssembly Include="System.Windows.Controls.Ribbon" RootMode="All" />
+  </ItemGroup>
+
+  <!-- Prune legacy Win98/XP/Vista/Win7 theme assemblies before ILLink / publish when LibreWpfThemes=Fluent
+       (keeping Aero2 for default unstyled Window/Control templates and Ribbon for BAML XMLNS resolution). -->
+  <Target Name="_LibreWpfPruneLegacyThemeAssemblies"
+          AfterTargets="ResolveLockFileCopyLocalFiles;ResolveAssemblyReferences;ComputeFilesToPublish"
+          BeforeTargets="_ComputeAssembliesToPostprocessOnPublish;_ComputeManagedAssemblyToLink;PrepareForILLink;ILLink;_AndroidAotCompilation;GenerateBuildDependencyFile"
+          Condition="'$(LibreWpfThemes)' == 'Fluent'">
+    <ItemGroup>
+      <RuntimeCopyLocalItems Remove="@(RuntimeCopyLocalItems)"
+        Condition="'%(RuntimeCopyLocalItems.Filename)' == 'PresentationFramework.Aero' Or '%(RuntimeCopyLocalItems.Filename)' == 'PresentationFramework.AeroLite' Or '%(RuntimeCopyLocalItems.Filename)' == 'PresentationFramework.Classic' Or '%(RuntimeCopyLocalItems.Filename)' == 'PresentationFramework.Luna' Or '%(RuntimeCopyLocalItems.Filename)' == 'PresentationFramework.Royale'" />
+      <ReferenceCopyLocalPaths Remove="@(ReferenceCopyLocalPaths)"
+        Condition="'%(ReferenceCopyLocalPaths.Filename)' == 'PresentationFramework.Aero' Or '%(ReferenceCopyLocalPaths.Filename)' == 'PresentationFramework.AeroLite' Or '%(ReferenceCopyLocalPaths.Filename)' == 'PresentationFramework.Classic' Or '%(ReferenceCopyLocalPaths.Filename)' == 'PresentationFramework.Luna' Or '%(ReferenceCopyLocalPaths.Filename)' == 'PresentationFramework.Royale'" />
+      <ResolvedFileToPublish Remove="@(ResolvedFileToPublish)"
+        Condition="'%(ResolvedFileToPublish.Filename)' == 'PresentationFramework.Aero' Or '%(ResolvedFileToPublish.Filename)' == 'PresentationFramework.AeroLite' Or '%(ResolvedFileToPublish.Filename)' == 'PresentationFramework.Classic' Or '%(ResolvedFileToPublish.Filename)' == 'PresentationFramework.Luna' Or '%(ResolvedFileToPublish.Filename)' == 'PresentationFramework.Royale'" />
+    </ItemGroup>
+  </Target>
+
+  <!-- On Mono mobile/browser (Android, iOS, Browser WASM), Mono's class loader and AOT compiler eagerly
+       resolve field types such as DocumentViewerBase._documentWriter (System.Windows.Xps.XpsDocumentWriter)
+       and ReachFramework's System.Printing.ILegacyDevice. LibreWPF.Transport's ref/net10.0/System.Printing.dll
+       contains the complete strongly-named managed surface (49 KB, no ReferenceAssemblyAttribute) whereas the
+       cycle-breaker lib/net10.0/System.Printing.dll only defines PrintQueue. Swap in the complete managed
+       System.Printing.dll before ILLink and Mono AOT so both AOT and BAML theme loading succeed cleanly. -->
+  <Target Name="_LibreWpfUseCompletePortableSystemPrinting"
+          AfterTargets="ResolveLockFileCopyLocalFiles;ResolveAssemblyReferences;ComputeFilesToPublish"
+          BeforeTargets="_ComputeAssembliesToPostprocessOnPublish;_ComputeManagedAssemblyToLink;PrepareForILLink;ILLink;GenerateBuildDependencyFile"
+          Condition="'$(_LibreWpfIsMobileOrBrowser)' == 'true' And '$(ProGpuWpfReferenceMode)' == 'Package'">
+    <PropertyGroup>
+      <_LibreWpfTransportRefPrinting Condition="'$(PkgLibreWPF_Transport)' != ''">$([MSBuild]::EnsureTrailingSlash('$(PkgLibreWPF_Transport)'))ref/net10.0/System.Printing.dll</_LibreWpfTransportRefPrinting>
+    </PropertyGroup>
+    <ItemGroup Condition="'$(_LibreWpfTransportRefPrinting)' != '' And Exists('$(_LibreWpfTransportRefPrinting)')">
+      <RuntimeCopyLocalItems Remove="@(RuntimeCopyLocalItems)" Condition="'%(RuntimeCopyLocalItems.Filename)' == 'System.Printing'" />
+      <RuntimeCopyLocalItems Include="$(_LibreWpfTransportRefPrinting)">
+        <NuGetPackageId>$(ProGpuWpfManagedPackageId)</NuGetPackageId>
+        <NuGetPackageVersion>$(ProGpuWpfManagedPackageVersion)</NuGetPackageVersion>
+        <AssetType>runtime</AssetType>
+        <PathInPackage>lib/net10.0/System.Printing.dll</PathInPackage>
+        <DestinationSubPath>System.Printing.dll</DestinationSubPath>
+        <DestinationSubDirectory></DestinationSubDirectory>
+        <RuntimeIdentifier Condition="'$(RuntimeIdentifier)' != ''">$(RuntimeIdentifier)</RuntimeIdentifier>
+      </RuntimeCopyLocalItems>
+      <ReferenceCopyLocalPaths Remove="@(ReferenceCopyLocalPaths)" Condition="'%(ReferenceCopyLocalPaths.Filename)' == 'System.Printing'" />
+      <ReferenceCopyLocalPaths Include="$(_LibreWpfTransportRefPrinting)">
+        <DestinationSubDirectory></DestinationSubDirectory>
+        <RuntimeIdentifier Condition="'$(RuntimeIdentifier)' != ''">$(RuntimeIdentifier)</RuntimeIdentifier>
+      </ReferenceCopyLocalPaths>
+      <ResolvedFileToPublish Remove="@(ResolvedFileToPublish)" Condition="'%(ResolvedFileToPublish.Filename)' == 'System.Printing' And '%(ResolvedFileToPublish.Extension)' == '.dll'" />
+      <ResolvedFileToPublish Include="$(_LibreWpfTransportRefPrinting)" Condition="'@(ResolvedFileToPublish)' != ''">
+        <RelativePath>System.Printing.dll</RelativePath>
+        <CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory>
+        <AssetType>runtime</AssetType>
+      </ResolvedFileToPublish>
+    </ItemGroup>
+  </Target>
+
+  <!-- On Android, convert LibreWPF.Transport Content assets (FluentSymbols font) to AndroidAsset and drop notice Content warnings. -->
+  <Target Name="_LibreWpfNormalizeAndroidContentAssets"
+          BeforeTargets="ResolveLibraryProjectImports;_CheckProjectItems;UpdateAndroidAssets"
+          Condition="'$(_LibreWpfIsAndroid)' == 'true'">
+    <ItemGroup>
+      <AndroidAsset Include="@(Content)"
+                    Condition="'%(Content.Filename)%(Content.Extension)' == 'LibreWPF.FluentSymbols.ttf'">
+        <Link>LibreWPF/Fonts/LibreWPF.FluentSymbols.ttf</Link>
+      </AndroidAsset>
+      <Content Remove="@(Content)"
+               Condition="$([System.String]::Copy('%(Content.Identity)').ToLowerInvariant().Contains('librewpf.transport'))" />
+    </ItemGroup>
   </Target>
 
 </Project>

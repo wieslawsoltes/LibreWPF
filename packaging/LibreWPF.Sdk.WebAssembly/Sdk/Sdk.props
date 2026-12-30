@@ -1,22 +1,58 @@
 <Project>
   <PropertyGroup>
+    <_ProGpuWpfSdkImported>true</_ProGpuWpfSdkImported>
     <TargetFramework Condition="'$(TargetFramework)' == ''">net10.0-browser</TargetFramework>
     <RuntimeIdentifier Condition="'$(RuntimeIdentifier)' == ''">browser-wasm</RuntimeIdentifier>
     <OutputType Condition="'$(OutputType)' == ''">Exe</OutputType>
+    <ProGpuWpfUseWpfMarkup Condition="'$(ProGpuWpfUseWpfMarkup)' == ''">true</ProGpuWpfUseWpfMarkup>
+    <ProGpuWpfUsePortableFrameworkReferences Condition="'$(ProGpuWpfUsePortableFrameworkReferences)' == ''">true</ProGpuWpfUsePortableFrameworkReferences>
+    <EnableWindowsTargeting Condition="'$(EnableWindowsTargeting)' == ''">true</EnableWindowsTargeting>
+    <ImportFrameworkWinFXTargets Condition="'$(ImportFrameworkWinFXTargets)' == ''">false</ImportFrameworkWinFXTargets>
+    <DisableTransitiveFrameworkReferenceDownloads Condition="'$(DisableTransitiveFrameworkReferenceDownloads)' == ''">true</DisableTransitiveFrameworkReferenceDownloads>
+    <CopyLocalLockFileAssemblies Condition="'$(CopyLocalLockFileAssemblies)' == ''">true</CopyLocalLockFileAssemblies>
+    <NoWarn>$(NoWarn);NETSDK1137</NoWarn>
+    <MSBuildWarningsAsMessages>$(MSBuildWarningsAsMessages);NETSDK1106</MSBuildWarningsAsMessages>
+    <ProGpuWpfUsePortablePlatform Condition="'$(ProGpuWpfUsePortablePlatform)' == ''">true</ProGpuWpfUsePortablePlatform>
+    <ProGpuWpfEnablePortableBootstrap Condition="'$(ProGpuWpfEnablePortableBootstrap)' == ''">true</ProGpuWpfEnablePortableBootstrap>
+    <ProGpuWpfUseCurrentRuntimeIdentifier>false</ProGpuWpfUseCurrentRuntimeIdentifier>
+    <ProGpuWpfPlatform Condition="'$(ProGpuWpfPlatform)' == ''">SilkNet</ProGpuWpfPlatform>
+    <ProGpuWpfRenderingBackend Condition="'$(ProGpuWpfRenderingBackend)' == ''">ProGPU</ProGpuWpfRenderingBackend>
+    <ProGpuWpfRendererMode Condition="'$(ProGpuWpfRendererMode)' == ''">ManagedPortable</ProGpuWpfRendererMode>
+    <ProGpuWpfNativeMilHitTesting Condition="'$(ProGpuWpfNativeMilHitTesting)' == ''">false</ProGpuWpfNativeMilHitTesting>
+    <ProGpuWpfDx12ShaderCompiler Condition="'$(ProGpuWpfDx12ShaderCompiler)' == ''">Automatic</ProGpuWpfDx12ShaderCompiler>
+    <ProGpuWpfSilkNetVersion Condition="'$(ProGpuWpfSilkNetVersion)' == ''">2.23.0</ProGpuWpfSilkNetVersion>
+    <ProGpuWpfOpenFontSharpVersion Condition="'$(ProGpuWpfOpenFontSharpVersion)' == ''">1.0.0</ProGpuWpfOpenFontSharpVersion>
+    <ProGpuWpfStbImageSharpVersion Condition="'$(ProGpuWpfStbImageSharpVersion)' == ''">2.30.15</ProGpuWpfStbImageSharpVersion>
+    <ProGpuWpfEnableWin32CompatShim>false</ProGpuWpfEnableWin32CompatShim>
+    <ProGpuWpfSdkVersion Condition="'$(ProGpuWpfSdkVersion)' == ''">0.1.0-preview.74</ProGpuWpfSdkVersion>
+    <ProGpuPackageVersion Condition="'$(ProGpuPackageVersion)' == ''">0.1.0-preview.74</ProGpuPackageVersion>
+    <ProGpuWpfReferenceMode Condition="'$(ProGpuWpfReferenceMode)' == '' And ('$(ProGpuWpfManagedReferenceRoot)' != '' Or '$(ProGpuReferenceRoot)' != '')">LocalArtifacts</ProGpuWpfReferenceMode>
+    <ProGpuWpfReferenceMode Condition="'$(ProGpuWpfReferenceMode)' == ''">Package</ProGpuWpfReferenceMode>
+    <ProGpuWpfManagedPackageId Condition="'$(ProGpuWpfManagedPackageId)' == ''">LibreWPF.Transport</ProGpuWpfManagedPackageId>
     <LibreWpfBackend>FerroUI</LibreWpfBackend>
     <LibreWpfWindowBackend Condition="'$(LibreWpfWindowBackend)' == ''">Browser</LibreWpfWindowBackend>
     <LibreWpfRenderBackend Condition="'$(LibreWpfRenderBackend)' == ''">VelloCpu</LibreWpfRenderBackend>
     <LibreWpfThemes Condition="'$(LibreWpfThemes)' == ''">Fluent</LibreWpfThemes>
-    <ProGpuWpfUseCurrentRuntimeIdentifier>false</ProGpuWpfUseCurrentRuntimeIdentifier>
-    <ProGpuWpfEnableWin32CompatShim>false</ProGpuWpfEnableWin32CompatShim>
+    <LibreWpfFerroUiPackageVersion Condition="'$(LibreWpfFerroUiPackageVersion)' == ''">$(ProGpuWpfSdkVersion)</LibreWpfFerroUiPackageVersion>
+    <LibreWpfAutoReferenceFerroUiRuntime Condition="'$(LibreWpfAutoReferenceFerroUiRuntime)' == ''">true</LibreWpfAutoReferenceFerroUiRuntime>
     <WasmBuildNative Condition="'$(WasmBuildNative)' == ''">true</WasmBuildNative>
+    <!-- Match Rust stable wasm32-unknown-emscripten std (-fexceptions) while keeping WASM SIMD128 enabled -->
+    <WasmEnableExceptionHandling Condition="'$(WasmEnableExceptionHandling)' == ''">false</WasmEnableExceptionHandling>
+    <WasmEnableSIMD Condition="'$(WasmEnableSIMD)' == ''">true</WasmEnableSIMD>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
-    <_LibreWpfSkipWindowsDesktopSdk>true</_LibreWpfSkipWindowsDesktopSdk>
+    <_SuppressWpfTrimError>true</_SuppressWpfTrimError>
+    <TrimMode Condition="'$(TrimMode)' == ''">partial</TrimMode>
   </PropertyGroup>
 
   <Import Sdk="Microsoft.NET.Sdk.WebAssembly" Project="Sdk.props" />
-  <Import Project="$(MSBuildThisFileDirectory)..\..\ProGPU.Wpf.Sdk\Sdk\Sdk.props"
-          Condition="Exists('$(MSBuildThisFileDirectory)..\..\ProGPU.Wpf.Sdk\Sdk\Sdk.props')" />
-  <Import Sdk="ProGPU.Wpf.Sdk" Project="Sdk.props"
-          Condition="!Exists('$(MSBuildThisFileDirectory)..\..\ProGPU.Wpf.Sdk\Sdk\Sdk.props')" />
+
+  <PropertyGroup>
+    <_LibreWpfWasmTargetsDir Condition="Exists('$(MSBuildThisFileDirectory)..\targets\ProGPU.Wpf.Sdk.targets')">$(MSBuildThisFileDirectory)..\targets\</_LibreWpfWasmTargetsDir>
+    <_LibreWpfWasmTargetsDir Condition="'$(_LibreWpfWasmTargetsDir)' == '' And Exists('$(MSBuildThisFileDirectory)..\..\ProGPU.Wpf.Sdk\targets\ProGPU.Wpf.Sdk.targets')">$(MSBuildThisFileDirectory)..\..\ProGPU.Wpf.Sdk\targets\</_LibreWpfWasmTargetsDir>
+    <BeforeMicrosoftNETSdkTargets>$(BeforeMicrosoftNETSdkTargets);$(_LibreWpfWasmTargetsDir)ProGPU.Wpf.Sdk.BeforeNETSdk.targets</BeforeMicrosoftNETSdkTargets>
+    <NuGetPackageRoot Condition="'$(RestorePackagesPath)' != ''">$([MSBuild]::EnsureTrailingSlash('$(RestorePackagesPath)'))</NuGetPackageRoot>
+  </PropertyGroup>
+
+  <Import Project="$(_LibreWpfWasmTargetsDir)ProGPU.Wpf.Sdk.props"
+          Condition="Exists('$(_LibreWpfWasmTargetsDir)ProGPU.Wpf.Sdk.props')" />
 </Project>

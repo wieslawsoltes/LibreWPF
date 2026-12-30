@@ -164,13 +164,83 @@ namespace MS.Internal
         }
     }
 
+    internal static bool TryOpenPreloadedPackStream(Uri uri, out Stream stream, out ContentType contentType)
+    {
+        stream = null;
+        contentType = ContentType.Empty;
+
+        if (!OperatingSystem.IsBrowser() || uri == null || !uri.IsAbsoluteUri ||
+            !string.Equals(uri.Scheme, PackUriHelper.UriSchemePack, StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        Uri packageUri = PackUriHelper.GetPackageUri(uri);
+        Uri partUri = PackUriHelper.GetPartUri(uri);
+        if (packageUri == null || partUri == null)
+        {
+            return false;
+        }
+
+        bool cachedPackageIsThreadSafe;
+        Package package = MS.Internal.IO.Packaging.PreloadedPackages.GetPackage(packageUri, out cachedPackageIsThreadSafe);
+        if (package == null)
+        {
+            cachedPackageIsThreadSafe = false;
+            package = PackageStore.GetPackage(packageUri);
+        }
+
+        if (package == null)
+        {
+            return false;
+        }
+
+        lock (package)
+        {
+            PackagePart part = package.GetPart(partUri);
+            Stream s = part.GetStream(FileMode.Open, FileAccess.Read);
+            if (!s.CanSeek)
+            {
+                MemoryStream seekable = new MemoryStream();
+                using (s)
+                {
+                    s.CopyTo(seekable);
+                }
+                seekable.Position = 0;
+                s = seekable;
+            }
+            if (!cachedPackageIsThreadSafe)
+            {
+                s = new MS.Internal.IO.Packaging.SynchronizingStream(s, package);
+            }
+
+            string rawContentType = part.ContentType;
+            contentType = !string.IsNullOrEmpty(rawContentType)
+                ? new ContentType(rawContentType)
+                : MimeTypeMapper.GetMimeTypeFromUri(uri);
+
+            stream = s;
+            return true;
+        }
+    }
+
     internal static Stream CreateRequestAndGetResponseStream(Uri uri)
     {
+        if (TryOpenPreloadedPackStream(uri, out Stream packStream, out _))
+        {
+            return packStream;
+        }
+
         WebRequest request = CreateRequest(uri);
         return GetResponseStream(request);
     }
     internal static Stream CreateRequestAndGetResponseStream(Uri uri, out ContentType contentType)
     {
+        if (TryOpenPreloadedPackStream(uri, out Stream packStream, out contentType))
+        {
+            return packStream;
+        }
+
         WebRequest request = CreateRequest(uri);
         return GetResponseStream(request, out contentType);
     }

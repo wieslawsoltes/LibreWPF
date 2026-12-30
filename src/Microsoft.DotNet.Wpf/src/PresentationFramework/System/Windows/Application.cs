@@ -1715,6 +1715,11 @@ namespace System.Windows
 
                     var source = new PortableApplicationLoopSource(this);
                     PortableApplicationRunLoop.Run(ref source);
+                    if (OperatingSystem.IsBrowser() || OperatingSystem.IsAndroid() || OperatingSystem.IsIOS())
+                    {
+                        FlushPortableDispatcherOperations(DispatcherPriority.Normal);
+                        return _exitCode;
+                    }
                     // Only actual application/dispatcher shutdown ends this loop;
                     // return from an individual native window never requests it.
                     if (!IsShuttingDown) CriticalShutdown(0);

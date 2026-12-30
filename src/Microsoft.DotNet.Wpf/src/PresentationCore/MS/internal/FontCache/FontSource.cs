@@ -179,6 +179,13 @@ namespace MS.Internal.FontCache
                     // We should read this font from our framework resources
                     fontStream = GetCompositeFontResourceStream();
                 }
+                else if (WpfWebRequestHelper.TryOpenPreloadedPackStream(_fontUri, out fontStream, out ContentType packContentType))
+                {
+                    if (string.Equals(packContentType?.ToString(), ObfuscatedContentType, StringComparison.Ordinal))
+                    {
+                        fontStream = new DeobfuscatingStream(fontStream, _fontUri, false);
+                    }
+                }
                 else
                 {
                     WebResponse response = WpfWebRequestHelper.CreateRequestAndGetResponse(_fontUri);
@@ -252,6 +259,13 @@ namespace MS.Internal.FontCache
             {
                 // We should read this font from our framework resources
                 fontStream = GetCompositeFontResourceStream();
+            }
+            else if (WpfWebRequestHelper.TryOpenPreloadedPackStream(_fontUri, out fontStream, out ContentType packContentType))
+            {
+                if (String.Equals(packContentType?.ToString(), ObfuscatedContentType, StringComparison.Ordinal))
+                {
+                    fontStream = new DeobfuscatingStream(fontStream, _fontUri, false);
+                }
             }
             else
             {

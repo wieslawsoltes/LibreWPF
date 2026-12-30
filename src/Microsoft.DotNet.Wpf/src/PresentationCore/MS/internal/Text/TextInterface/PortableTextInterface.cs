@@ -464,6 +464,11 @@ namespace MS.Internal.Text.TextInterface
 
         private static IEnumerable<string> GetSystemFontDirectories()
         {
+            string appFontsDir = Path.Combine(AppContext.BaseDirectory, "LibreWPF", "Fonts");
+            if (Directory.Exists(appFontsDir))
+            {
+                yield return appFontsDir;
+            }
             if (OperatingSystem.IsBrowser())
             {
                 yield break;

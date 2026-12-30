@@ -176,6 +176,10 @@ namespace System.Windows.Input
                             {
                                 return new Cursor(finalUri.LocalPath);
                             }
+                            else if (WpfWebRequestHelper.TryOpenPreloadedPackStream(finalUri, out System.IO.Stream packStream, out _))
+                            {
+                                return new Cursor(packStream);
+                            }
                             else
                             {
                                 System.Net.WebRequest request = WpfWebRequestHelper.CreateRequest(finalUri);

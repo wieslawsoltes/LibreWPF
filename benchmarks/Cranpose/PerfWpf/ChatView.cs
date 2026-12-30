@@ -16,9 +16,17 @@ namespace PerfWpf;
 
 sealed class ChatFeed
 {
-    private readonly BlockingCollection<ChatToken> _tokens = new(ChatData.TokensPerFrame * 4);
+    private readonly BlockingCollection<ChatToken>? _tokens;
+    private int _inlineCount;
 
-    public ChatFeed() => new Thread(Run) { IsBackground = true, Name = "chat-data" }.Start();
+    public ChatFeed()
+    {
+        if (!OperatingSystem.IsBrowser())
+        {
+            _tokens = new(ChatData.TokensPerFrame * 4);
+            new Thread(Run) { IsBackground = true, Name = "chat-data" }.Start();
+        }
+    }
 
     private void Run()
     {
@@ -26,11 +34,21 @@ sealed class ChatFeed
         while (true)
         {
             count += 1;
-            _tokens.Add(ChatData.TokenAfter(count));
+            _tokens!.Add(ChatData.TokenAfter(count));
         }
     }
 
-    public bool TryTake(out ChatToken token) => _tokens.TryTake(out token);
+    public bool TryTake(out ChatToken token)
+    {
+        if (_tokens is not null)
+        {
+            return _tokens.TryTake(out token);
+        }
+
+        _inlineCount += 1;
+        token = ChatData.TokenAfter(_inlineCount);
+        return true;
+    }
 }
 
 static class ChatAssets

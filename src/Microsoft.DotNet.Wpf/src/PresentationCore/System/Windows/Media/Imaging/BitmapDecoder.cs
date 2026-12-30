@@ -1444,6 +1444,11 @@ namespace System.Windows.Media.Imaging
                     {
                         uriStream = new FileStream(uri.LocalPath, FileMode.Open, FileAccess.Read, FileShare.Read);
                     }
+                    else if (string.Equals(uri.Scheme, PackUriHelper.UriSchemePack, StringComparison.OrdinalIgnoreCase) &&
+                             WpfWebRequestHelper.TryOpenPreloadedPackStream(uri, out uriStream, out _))
+                    {
+                        // Resolved directly from in-process preloaded pack resources (e.g. Browser WASM where WebRequest is unsupported).
+                    }
                     else if (string.Equals(uri.Scheme, PackUriHelper.UriSchemePack, StringComparison.OrdinalIgnoreCase) ||
                              string.Equals(uri.Scheme, Uri.UriSchemeHttp, StringComparison.OrdinalIgnoreCase) ||
                              string.Equals(uri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase))

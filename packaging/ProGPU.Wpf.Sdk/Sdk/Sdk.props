@@ -39,8 +39,7 @@
     <LibreWpfAutoReferenceFerroUiRuntime Condition="'$(LibreWpfAutoReferenceFerroUiRuntime)' == ''">true</LibreWpfAutoReferenceFerroUiRuntime>
   </PropertyGroup>
 
-  <Import Sdk="Microsoft.NET.Sdk.WindowsDesktop" Project="Sdk.props"
-          Condition="'$(UsingMicrosoftNETSdk)' != 'true' And '$(_LibreWpfSkipWindowsDesktopSdk)' != 'true'" />
+  <Import Sdk="Microsoft.NET.Sdk.WindowsDesktop" Project="Sdk.props" />
 
   <PropertyGroup>
     <!-- Another SDK (for example Web or WebAssembly) can import .NET targets before this SDK's

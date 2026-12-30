@@ -14,6 +14,10 @@
     <OutputType Condition="'$(_LibreWpfIsMobileOrBrowser)' == 'true' And '$(OutputType)' == 'WinExe'">Exe</OutputType>
     <ProGpuWpfEnableWin32CompatShim Condition="'$(_LibreWpfIsMobileOrBrowser)' == 'true'">false</ProGpuWpfEnableWin32CompatShim>
     <RuntimeIdentifier Condition="'$(_LibreWpfIsMobileOrBrowser)' == 'true' And '$(RuntimeIdentifier)' == '$(NETCoreSdkRuntimeIdentifier)'"></RuntimeIdentifier>
+    <!-- .NET Android/iOS/Browser enable PublishTrimmed + AOT in Release by default, which trips NETSDK1168 when UseWPF=true.
+         Suppress NETSDK1168, use partial trim mode, and root WPF/XAML assemblies in ProGPU.Wpf.Sdk.targets so BAML stays intact. -->
+    <_SuppressWpfTrimError Condition="'$(_LibreWpfIsMobileOrBrowser)' == 'true'">true</_SuppressWpfTrimError>
+    <TrimMode Condition="'$(_LibreWpfIsMobileOrBrowser)' == 'true' And '$(TrimMode)' == ''">partial</TrimMode>
     <ProGpuWpfUseWpfMarkup Condition="'$(ProGpuWpfUseWpfMarkup)' == '' And '$(UseWPF)' != ''">$(UseWPF)</ProGpuWpfUseWpfMarkup>
     <ProGpuWpfUseWpfMarkup Condition="'$(ProGpuWpfUseWpfMarkup)' == ''">true</ProGpuWpfUseWpfMarkup>
     <_ProGpuWpfProjectUseWPF>$(UseWPF)</_ProGpuWpfProjectUseWPF>
@@ -36,8 +40,7 @@
     <_PresentationBuildTasksAssembly Condition="'$(_PresentationBuildTasksAssembly)' == '' And Exists('$(_LibreWpfPresentationBuildTasksAssembly)')">$([MSBuild]::Unescape($([System.IO.Path]::GetFullPath('$(_LibreWpfPresentationBuildTasksAssembly)'))))</_PresentationBuildTasksAssembly>
   </PropertyGroup>
 
-  <Import Sdk="Microsoft.NET.Sdk.WindowsDesktop" Project="Sdk.targets"
-          Condition="'$(_LibreWpfSkipWindowsDesktopSdk)' != 'true'" />
+  <Import Sdk="Microsoft.NET.Sdk.WindowsDesktop" Project="Sdk.targets" />
   <Import Project="$(MSBuildThisFileDirectory)..\targets\ProGPU.Wpf.Sdk.PortableMarkup.targets"
           Condition="'$(ProGpuWpfUsePortableFrameworkReferences)' == 'true'" />
   <Import Project="$(MSBuildThisFileDirectory)..\targets\ProGPU.Wpf.Sdk.targets" />

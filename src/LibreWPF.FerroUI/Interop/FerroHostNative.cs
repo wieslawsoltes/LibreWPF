@@ -1002,6 +1002,80 @@ public static unsafe partial class FerroHostNative
     [LibraryImport(LibraryName, EntryPoint = "ferro_host_last_error_utf8")]
     [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
     public static partial uint LastErrorUtf8(byte* outBuf, uint capacity);
+
+    /// <summary>
+    /// Ensures Mono WebAssembly's <c>ManagedToNativeGenerator</c> emits every distinct
+    /// interp-to-native (<c>wasm_m2n_invoke.g.h</c>) trampoline signature used by the
+    /// <see cref="FerroHostApi"/> unmanaged function-pointer table (slots 1..74).
+    /// Methods are never invoked directly; hot paths dispatch through <see cref="FerroHostApi"/>.
+    /// </summary>
+    internal static class WasmInteropSignatures
+    {
+#pragma warning disable SYSLIB1054
+        [DllImport(LibraryName, CallingConvention = CallingConvention.Cdecl, EntryPoint = "ferro_host_renderer_create")]
+        internal static extern int Sig_IIII(uint a0, void* a1, ulong* a2);
+        [DllImport(LibraryName, CallingConvention = CallingConvention.Cdecl, EntryPoint = "ferro_host_event_loop_wake")]
+        internal static extern int Sig_IL(ulong a0);
+        [DllImport(LibraryName, CallingConvention = CallingConvention.Cdecl, EntryPoint = "ferro_host_window_set_opacity")]
+        internal static extern int Sig_ILF(ulong a0, float a1);
+        [DllImport(LibraryName, CallingConvention = CallingConvention.Cdecl, EntryPoint = "ferro_host_window_set_size")]
+        internal static extern int Sig_ILFF(ulong a0, float a1, float a2);
+        [DllImport(LibraryName, CallingConvention = CallingConvention.Cdecl, EntryPoint = "ferro_host_window_set_ime_rect")]
+        internal static extern int Sig_ILFFFF(ulong a0, float a1, float a2, float a3, float a4);
+        [DllImport(LibraryName, CallingConvention = CallingConvention.Cdecl, EntryPoint = "ferro_host_geometry_hit_test")]
+        internal static extern int Sig_ILFFFI(ulong a0, float a1, float a2, float a3, uint* a4);
+        [DllImport(LibraryName, CallingConvention = CallingConvention.Cdecl, EntryPoint = "ferro_host_window_point_to_screen")]
+        internal static extern int Sig_ILFFII(ulong a0, float a1, float a2, int* a3, int* a4);
+        [DllImport(LibraryName, CallingConvention = CallingConvention.Cdecl, EntryPoint = "ferro_host_target_hit_test_point")]
+        internal static extern int Sig_ILFFIII(ulong a0, float a1, float a2, void* a3, uint a4, uint* a5);
+        [DllImport(LibraryName, CallingConvention = CallingConvention.Cdecl, EntryPoint = "ferro_host_window_set_state")]
+        internal static extern int Sig_ILI(ulong a0, uint a1);
+        [DllImport(LibraryName, CallingConvention = CallingConvention.Cdecl, EntryPoint = "ferro_host_window_create")]
+        internal static extern int Sig_ILII(ulong a0, void* a1, ulong* a2);
+        [DllImport(LibraryName, CallingConvention = CallingConvention.Cdecl, EntryPoint = "ferro_host_target_resize")]
+        internal static extern int Sig_ILIIF(ulong a0, uint a1, uint a2, float a3);
+        [DllImport(LibraryName, CallingConvention = CallingConvention.Cdecl, EntryPoint = "ferro_host_target_create_offscreen")]
+        internal static extern int Sig_ILIIFI(ulong a0, uint a1, uint a2, float a3, ulong* a4);
+        [DllImport(LibraryName, CallingConvention = CallingConvention.Cdecl, EntryPoint = "ferro_host_text_measure_utf8")]
+        internal static extern int Sig_ILIIFIIIIFI(ulong a0, byte* a1, uint a2, float a3, uint a4, uint a5, byte* a6, uint a7, float a8, void* a9);
+        [DllImport(LibraryName, CallingConvention = CallingConvention.Cdecl, EntryPoint = "ferro_host_glyph_run_create_utf8")]
+        internal static extern int Sig_ILIIFIIIII(ulong a0, byte* a1, uint a2, float a3, uint a4, uint a5, byte* a6, uint a7, ulong* a8);
+        [DllImport(LibraryName, CallingConvention = CallingConvention.Cdecl, EntryPoint = "ferro_host_screens_enumerate")]
+        internal static extern int Sig_ILIII(ulong a0, void* a1, uint a2, uint* a3);
+        [DllImport(LibraryName, CallingConvention = CallingConvention.Cdecl, EntryPoint = "ferro_host_target_set_raw_handle")]
+        internal static extern int Sig_ILIIIF(ulong a0, void* a1, uint a2, uint a3, float a4);
+        [DllImport(LibraryName, CallingConvention = CallingConvention.Cdecl, EntryPoint = "ferro_host_target_create_for_raw_handle")]
+        internal static extern int Sig_ILIIIFI(ulong a0, void* a1, uint a2, uint a3, float a4, ulong* a5);
+        [DllImport(LibraryName, CallingConvention = CallingConvention.Cdecl, EntryPoint = "ferro_host_event_loop_pump")]
+        internal static extern int Sig_ILIIII(ulong a0, uint a1, byte* a2, uint a3, uint* a4);
+        [DllImport(LibraryName, CallingConvention = CallingConvention.Cdecl, EntryPoint = "ferro_host_target_read_pixels_rgba")]
+        internal static extern int Sig_ILIIIII(ulong a0, byte* a1, uint a2, uint* a3, uint* a4, uint* a5);
+        [DllImport(LibraryName, CallingConvention = CallingConvention.Cdecl, EntryPoint = "ferro_host_window_set_custom_cursor_rgba")]
+        internal static extern int Sig_ILIIIIII(ulong a0, uint a1, uint a2, int a3, int a4, byte* a5, uint a6);
+        [DllImport(LibraryName, CallingConvention = CallingConvention.Cdecl, EntryPoint = "ferro_host_window_set_parent")]
+        internal static extern int Sig_ILL(ulong a0, ulong a1);
+        [DllImport(LibraryName, CallingConvention = CallingConvention.Cdecl, EntryPoint = "ferro_host_compositor_render_frame")]
+        internal static extern int Sig_ILLDI(ulong a0, ulong a1, double a2, void* a3);
+        [DllImport(LibraryName, CallingConvention = CallingConvention.Cdecl, EntryPoint = "ferro_host_glyph_run_create_positioned")]
+        internal static extern int Sig_ILLFIIIIFFI(ulong a0, ulong a1, float a2, ushort* a3, float* a4, float* a5, uint a6, float a7, float a8, ulong* a9);
+        [DllImport(LibraryName, CallingConvention = CallingConvention.Cdecl, EntryPoint = "ferro_host_target_create_for_window")]
+        internal static extern int Sig_ILLI(ulong a0, ulong a1, ulong* a2);
+        [DllImport(LibraryName, CallingConvention = CallingConvention.Cdecl, EntryPoint = "ferro_host_compositor_submit_ring")]
+        internal static extern int Sig_ILLII(ulong a0, ulong a1, byte* a2, uint a3);
+        [DllImport(LibraryName, CallingConvention = CallingConvention.Cdecl, EntryPoint = "ferro_host_compositor_submit_and_render_ring")]
+        internal static extern int Sig_ILLIIDI(ulong a0, ulong a1, byte* a2, uint a3, double a4, void* a5);
+        [DllImport(LibraryName, CallingConvention = CallingConvention.Cdecl, EntryPoint = "ferro_host_animation_start_scalar")]
+        internal static extern int Sig_ILLIIFFDI(ulong a0, ulong a1, uint a2, uint a3, float a4, float a5, double a6, uint a7);
+        [DllImport(LibraryName, CallingConvention = CallingConvention.Cdecl, EntryPoint = "ferro_host_animation_start_spring")]
+        internal static extern int Sig_ILLIIFFFFFF(ulong a0, ulong a1, uint a2, uint a3, float a4, float a5, float a6, float a7, float a8, float a9);
+        [DllImport(LibraryName, CallingConvention = CallingConvention.Cdecl, EntryPoint = "ferro_host_async_result_read")]
+        internal static extern int Sig_ILLIII(ulong a0, ulong a1, byte* a2, uint a3, uint* a4);
+        [DllImport(LibraryName, CallingConvention = CallingConvention.Cdecl, EntryPoint = "ferro_host_event_loop_post_user_event")]
+        internal static extern int Sig_ILLL(ulong a0, ulong a1, ulong a2);
+        [DllImport(LibraryName, CallingConvention = CallingConvention.Cdecl, EntryPoint = "ferro_host_geometry_combine")]
+        internal static extern int Sig_ILLLII(ulong a0, ulong a1, ulong a2, uint a3, ulong* a4);
+#pragma warning restore SYSLIB1054
+    }
 }
 
 /// <summary>
@@ -1091,6 +1165,9 @@ public static unsafe class FerroHostLibraryLoader
     /// <summary>
     /// Attempts to obtain the validated <see cref="FerroHostApi"/> pointer without throwing.
     /// </summary>
+    [System.Diagnostics.CodeAnalysis.DynamicDependency(
+        System.Diagnostics.CodeAnalysis.DynamicallyAccessedMemberTypes.NonPublicMethods,
+        typeof(FerroHostNative.WasmInteropSignatures))]
     public static bool TryGetApi(out FerroHostApi* api)
     {
         FerroHostApi* cached = s_api;

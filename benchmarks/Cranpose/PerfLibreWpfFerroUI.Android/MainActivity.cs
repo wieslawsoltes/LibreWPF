@@ -38,9 +38,9 @@ public sealed class MainActivity : Activity, ISurfaceHolderCallback, Choreograph
 
         string? scenario = Intent?.GetStringExtra("scenario");
         if (!string.IsNullOrWhiteSpace(scenario))
-            Environment.SetEnvironmentVariable("PERF_SCENARIO", scenario);
+            System.Environment.SetEnvironmentVariable("PERF_SCENARIO", scenario);
         int tier = Intent?.GetIntExtra("tier", 5) ?? 5;
-        Environment.SetEnvironmentVariable("PERF_TIER", tier.ToString());
+        System.Environment.SetEnvironmentVariable("PERF_TIER", tier.ToString());
 
         _host = FerroWpfExternalHostSession.AttachOrCreate(
             LibreWpfWindowBackendKind.Headless,

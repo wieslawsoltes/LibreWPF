@@ -164,14 +164,17 @@ namespace System.Windows
 
                 Uri uri = BindUriHelper.GetResolvedUri(_baseUri, sourceUri);
 
-                WebRequest request = WpfWebRequestHelper.CreateRequest(uri);
-                WpfWebRequestHelper.ConfigCachePolicy(request, false);
                 ContentType contentType = null;
                 Stream s = null;
 
                 try
                 {
-                     s = WpfWebRequestHelper.GetResponseStream(request, out contentType);
+                    if (!WpfWebRequestHelper.TryOpenPreloadedPackStream(uri, out s, out contentType))
+                    {
+                        WebRequest request = WpfWebRequestHelper.CreateRequest(uri);
+                        WpfWebRequestHelper.ConfigCachePolicy(request, false);
+                        s = WpfWebRequestHelper.GetResponseStream(request, out contentType);
+                    }
                 }
                 catch (System.IO.IOException)
                 {
