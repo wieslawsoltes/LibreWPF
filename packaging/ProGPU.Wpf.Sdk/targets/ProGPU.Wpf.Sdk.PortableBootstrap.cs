@@ -7,8 +7,11 @@ internal static class ProGpuWpfSdkPortableBootstrap
     {
         // An executable can also be a project reference of a server or test
         // host. Only the actual entry assembly owns automatic desktop startup.
-        // This identity query does not inspect or invoke application members.
-        if (global::System.Reflection.Assembly.GetEntryAssembly() != typeof(ProGpuWpfSdkPortableBootstrap).Assembly)
+        // On Android/iOS/Browser, Mono/NativeAOT may report GetEntryAssembly() == null
+        // for the app assembly; allow initialization when entry is null on mobile/browser.
+        if (global::System.Reflection.Assembly.GetEntryAssembly() != typeof(ProGpuWpfSdkPortableBootstrap).Assembly &&
+            !(global::System.Reflection.Assembly.GetEntryAssembly() is null &&
+              (global::System.OperatingSystem.IsAndroid() || global::System.OperatingSystem.IsIOS() || global::System.OperatingSystem.IsBrowser())))
             return;
 
 #if LIBREWPF_BACKEND_FERROUI && PROGPU_WPF_BOOTSTRAP_WPF
@@ -148,14 +151,37 @@ internal static class ProGpuWpfSdkPortableBootstrap
     [global::System.Runtime.CompilerServices.MethodImpl(global::System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
     private static void InitializeFerroUiWpf()
     {
+        bool isExternalPumpedHost = global::System.OperatingSystem.IsAndroid()
+            || global::System.OperatingSystem.IsIOS()
+            || global::System.OperatingSystem.IsBrowser();
         string? windowBackend = global::System.AppContext.GetData("LibreWPF.FerroUI.WindowBackend") as string;
         string? renderBackend = global::System.AppContext.GetData("LibreWPF.FerroUI.RenderBackend") as string;
+        if (isExternalPumpedHost)
+        {
+            // Mobile and Browser hosts drive frames from Choreographer / CADisplayLink / requestAnimationFrame
+            // and bind their OS surface via Host C-ABI v1.3 slot 65 (target_set_raw_handle).
+            if (string.IsNullOrWhiteSpace(windowBackend) || string.Equals(windowBackend, "Auto", global::System.StringComparison.OrdinalIgnoreCase)
+                || string.Equals(windowBackend, "Android", global::System.StringComparison.OrdinalIgnoreCase)
+                || string.Equals(windowBackend, "IOS", global::System.StringComparison.OrdinalIgnoreCase)
+                || string.Equals(windowBackend, "Browser", global::System.StringComparison.OrdinalIgnoreCase))
+            {
+                windowBackend = "Headless";
+            }
+            if (string.IsNullOrWhiteSpace(renderBackend) || string.Equals(renderBackend, "Auto", global::System.StringComparison.OrdinalIgnoreCase))
+            {
+                renderBackend = "VelloCpu";
+            }
+        }
         global::LibreWPF.FerroUI.FerroWpfPlatform.Bootstrap(windowBackend, renderBackend);
 #if PROGPU_WPF_USE_LIBREWINFORMS
         InitializeWindowsForms(enableNativeModalSessions: false);
 #endif
         RunFerroUiDesktopModuleConstructors();
         global::LibreWPF.FerroUI.FerroWpfPlatform.ActivatePortableServices();
+        if (isExternalPumpedHost && global::LibreWPF.FerroUI.FerroWpfPlatform.CurrentProvider?.ActivePortableServices is { } services)
+        {
+            services.WindowActivation.IsExternalPumped = true;
+        }
     }
 
     [global::System.Runtime.CompilerServices.MethodImpl(global::System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
@@ -165,6 +191,12 @@ internal static class ProGpuWpfSdkPortableBootstrap
             typeof(global::System.Windows.Application).Module.ModuleHandle);
         global::System.Runtime.CompilerServices.RuntimeHelpers.RunModuleConstructor(
             typeof(global::System.Windows.Clipboard).Module.ModuleHandle);
+        // On Android/iOS/Browser, Assembly.GetEntryAssembly() may be null; bind ResourceAssembly
+        // to the application assembly so pack://application:,,,/ URIs resolve automatically.
+        if (global::System.Windows.Application.ResourceAssembly is null)
+        {
+            global::System.Windows.Application.ResourceAssembly = typeof(ProGpuWpfSdkPortableBootstrap).Assembly;
+        }
     }
 #endif
 }

@@ -1,6 +1,3 @@
-// Licensed to the .NET Foundation under one or more agreements.
-// The .NET Foundation licenses this file to you under the MIT license.
-
 using System;
 using System.Buffers.Binary;
 using System.Runtime.CompilerServices;
@@ -358,4 +355,80 @@ public ref struct FerroEventReader
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static bool UnpackThemeIsDark(in FerroHostEventRecord record) => (record.Flags & 1u) != 0;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static void UnpackInsetsChanged(
+        in FerroHostEventRecord record,
+        out float left,
+        out float top,
+        out float right,
+        out float bottom,
+        out bool edgeToEdge)
+    {
+        left = record.F32_0;
+        top = record.F32_1;
+        right = record.F32_2;
+        bottom = record.F32_3;
+        edgeToEdge = (record.Flags & 1u) != 0;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static void UnpackInputPaneChanged(
+        in FerroHostEventRecord record,
+        out bool isOpen,
+        out float x,
+        out float y,
+        out float width,
+        out float height)
+    {
+        isOpen = (record.Flags & 1u) != 0;
+        x = record.F32_0;
+        y = record.F32_1;
+        width = record.F32_2;
+        height = record.F32_3;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static void UnpackBackRequested(
+        in FerroHostEventRecord record,
+        out uint phase,
+        out float progress,
+        out float x,
+        out float y,
+        out int edge)
+    {
+        phase = record.Flags;
+        progress = record.F32_0;
+        x = record.F32_1;
+        y = record.F32_2;
+        edge = record.I32_0;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static void UnpackAsyncResult(
+        in FerroHostEventRecord record,
+        out ulong requestId,
+        out int statusCode,
+        out int byteLength)
+    {
+        requestId = record.U64_0;
+        statusCode = record.I32_0;
+        byteLength = record.I32_1;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static void UnpackDragDrop(
+        in FerroHostEventRecord record,
+        out uint kind,
+        out uint effects,
+        out float x,
+        out float y,
+        out uint modifiers)
+    {
+        kind = record.Flags & 0xFu;
+        effects = record.Flags >> 4;
+        x = record.F32_0;
+        y = record.F32_1;
+        modifiers = unchecked((uint)record.I32_0);
+    }
 }

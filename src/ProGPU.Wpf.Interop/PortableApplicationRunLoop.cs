@@ -46,6 +46,8 @@ public static class PortableApplicationRunLoop
             if (!source.IsHostAlive(host))
                 throw new InvalidOperationException("The portable application selected a retired host.");
             source.RunHost(host);
+            if (OperatingSystem.IsBrowser() || OperatingSystem.IsAndroid() || OperatingSystem.IsIOS())
+                return;
             if (!source.IsShutdownRequested && source.IsHostAlive(host))
                 throw new InvalidOperationException("The portable host loop returned while its window and application were still live.");
         }

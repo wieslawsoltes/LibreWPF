@@ -1,0 +1,18 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <PackageId>LibreWPF.Sdk.WebAssembly</PackageId>
+    <Title>LibreWPF WebAssembly SDK</Title>
+    <Description>One-line Browser WebAssembly MSBuild SDK for LibreWPF applications running on FerroUI with Fluent theme pruning.</Description>
+    <PackageTags>librewpf;wpf;sdk;webassembly;wasm;browser;ferroui</PackageTags>
+    <PackageType>MSBuildSdk</PackageType>
+    <IncludeBuildOutput>false</IncludeBuildOutput>
+    <EnableDefaultItems>false</EnableDefaultItems>
+    <IsPackable>true</IsPackable>
+    <NoWarn>$(NoWarn);NU5128</NoWarn>
+  </PropertyGroup>
+  <ItemGroup>
+    <None Include="Sdk\**\*" Pack="true" PackagePath="Sdk\" />
+    <None Include="..\ProGPU.Wpf.Sdk\targets\**\*" Pack="true" PackagePath="targets\%(RecursiveDir)" />
+  </ItemGroup>
+</Project>

@@ -118,10 +118,32 @@ public sealed class FerroWpfCompositionTarget : ILibreWpfCompositionTarget, ILib
         _pixelWidth = width;
         _pixelHeight = height;
         _scaleFactor = scale > 0f && float.IsFinite(scale) ? scale : 1f;
-
         if (_target is not null && !_target.IsDisposed)
         {
-            _target.Resize(width, height, _scaleFactor);
+            _target.Resize(Math.Max(1u, width), Math.Max(1u, height), _scaleFactor);
+        }
+    }
+
+    /// <summary>
+    /// Attaches, rebinds, or detaches (<see cref="FerroHostRawWindowKind.None"/>) an external
+    /// mobile/browser surface handle via Host C-ABI v1.3 slot 65 while preserving the retained visual tree.
+    /// </summary>
+    public void SetRawHandle(in FerroHostRawHandles rawHandles, uint width, uint height, float scale = 1f)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        uint w = Math.Max(1u, width);
+        uint h = Math.Max(1u, height);
+        float s = scale > 0f && float.IsFinite(scale) ? scale : 1f;
+        _pixelWidth = w;
+        _pixelHeight = h;
+        _scaleFactor = s;
+        if (_target is not null && !_target.IsDisposed)
+        {
+            _target.SetRawHandle(
+                rawHandles.WindowKind == FerroHostRawWindowKind.None ? null : rawHandles,
+                w,
+                h,
+                s);
         }
     }
 

@@ -1,6 +1,23 @@
 <Project>
 
   <PropertyGroup>
+    <_LibreWpfIsAndroid Condition="'$(TargetPlatformIdentifier)' == 'android' Or $(TargetFramework.EndsWith('-android'))">true</_LibreWpfIsAndroid>
+    <_LibreWpfIsIos Condition="'$(TargetPlatformIdentifier)' == 'ios' Or '$(TargetPlatformIdentifier)' == 'maccatalyst' Or $(TargetFramework.EndsWith('-ios')) Or $(TargetFramework.EndsWith('-maccatalyst'))">true</_LibreWpfIsIos>
+    <_LibreWpfIsBrowser Condition="'$(TargetPlatformIdentifier)' == 'browser' Or $(TargetFramework.EndsWith('-browser')) Or '$(RuntimeIdentifier)' == 'browser-wasm'">true</_LibreWpfIsBrowser>
+    <_LibreWpfIsMobileOrBrowser Condition="'$(_LibreWpfIsAndroid)' == 'true' Or '$(_LibreWpfIsIos)' == 'true' Or '$(_LibreWpfIsBrowser)' == 'true'">true</_LibreWpfIsMobileOrBrowser>
+    <!-- Mobile & Browser TFMs automatically select FerroUI and normalize WinExe -> Exe and RID handling. -->
+    <LibreWpfBackend Condition="'$(_LibreWpfIsMobileOrBrowser)' == 'true' And ('$(LibreWpfBackend)' == '' Or '$(LibreWpfBackend)' == 'Auto')">FerroUI</LibreWpfBackend>
+    <LibreWpfWindowBackend Condition="'$(_LibreWpfIsAndroid)' == 'true' And ('$(LibreWpfWindowBackend)' == '' Or '$(LibreWpfWindowBackend)' == 'Auto')">Android</LibreWpfWindowBackend>
+    <LibreWpfWindowBackend Condition="'$(_LibreWpfIsIos)' == 'true' And ('$(LibreWpfWindowBackend)' == '' Or '$(LibreWpfWindowBackend)' == 'Auto')">IOS</LibreWpfWindowBackend>
+    <LibreWpfWindowBackend Condition="'$(_LibreWpfIsBrowser)' == 'true' And ('$(LibreWpfWindowBackend)' == '' Or '$(LibreWpfWindowBackend)' == 'Auto')">Browser</LibreWpfWindowBackend>
+    <LibreWpfRenderBackend Condition="'$(_LibreWpfIsBrowser)' == 'true' And ('$(LibreWpfRenderBackend)' == '' Or '$(LibreWpfRenderBackend)' == 'Auto')">VelloCpu</LibreWpfRenderBackend>
+    <OutputType Condition="'$(_LibreWpfIsMobileOrBrowser)' == 'true' And '$(OutputType)' == 'WinExe'">Exe</OutputType>
+    <ProGpuWpfEnableWin32CompatShim Condition="'$(_LibreWpfIsMobileOrBrowser)' == 'true'">false</ProGpuWpfEnableWin32CompatShim>
+    <RuntimeIdentifier Condition="'$(_LibreWpfIsMobileOrBrowser)' == 'true' And '$(RuntimeIdentifier)' == '$(NETCoreSdkRuntimeIdentifier)'"></RuntimeIdentifier>
+    <!-- .NET Android/iOS/Browser enable PublishTrimmed + AOT in Release by default, which trips NETSDK1168 when UseWPF=true.
+         Suppress NETSDK1168, use partial trim mode, and root WPF/XAML assemblies in ProGPU.Wpf.Sdk.targets so BAML stays intact. -->
+    <_SuppressWpfTrimError Condition="'$(_LibreWpfIsMobileOrBrowser)' == 'true'">true</_SuppressWpfTrimError>
+    <TrimMode Condition="'$(_LibreWpfIsMobileOrBrowser)' == 'true' And '$(TrimMode)' == ''">partial</TrimMode>
     <ProGpuWpfUseWpfMarkup Condition="'$(ProGpuWpfUseWpfMarkup)' == '' And '$(UseWPF)' != ''">$(UseWPF)</ProGpuWpfUseWpfMarkup>
     <ProGpuWpfUseWpfMarkup Condition="'$(ProGpuWpfUseWpfMarkup)' == ''">true</ProGpuWpfUseWpfMarkup>
     <_ProGpuWpfProjectUseWPF>$(UseWPF)</_ProGpuWpfProjectUseWPF>

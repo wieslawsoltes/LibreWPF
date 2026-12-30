@@ -296,8 +296,13 @@ namespace System.Xaml.Schema
 
                 if (s_securityFailureWithCtorDelegate == ThreeValuedBool.NotSet)
                 {
+                    // Mono (Android, iOS, Browser WASM) does not implement MethodBase.IsSecurityCritical
+                    // and does not support raw constructor function-pointer delegates under AOT/WASM;
+                    // use the standard Activator.CreateInstance fallback path on those runtimes.
                     s_securityFailureWithCtorDelegate =
-                        ThreeValuedBool.False;
+                        (OperatingSystem.IsAndroid() || OperatingSystem.IsIOS() || OperatingSystem.IsBrowser() || OperatingSystem.IsTvOS() || OperatingSystem.IsMacCatalyst())
+                            ? ThreeValuedBool.True
+                            : ThreeValuedBool.False;
                 }
 
                 if (s_securityFailureWithCtorDelegate == ThreeValuedBool.True)

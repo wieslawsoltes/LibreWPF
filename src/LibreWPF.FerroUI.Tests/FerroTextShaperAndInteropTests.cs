@@ -24,9 +24,9 @@ public sealed class FerroTextShaperAndInteropTests : IDisposable
     }
 
     [Fact]
-    public void FerroHostApiStructSize_MatchesExact64FunctionSlots()
+    public void FerroHostApiStructSize_MatchesExact74FunctionSlots()
     {
-        int expected = 8 + (64 * IntPtr.Size);
+        int expected = 8 + (74 * IntPtr.Size);
         Assert.Equal(expected, Unsafe.SizeOf<FerroHostApi>());
     }
 

@@ -229,6 +229,7 @@ public sealed class PerfApp : Application
     }
 }
 
+#if !LIBREWPF_ANDROID && !LIBREWPF_BROWSER
 public static class Program
 {
     [STAThread]
@@ -259,3 +260,4 @@ public static class Program
         return app.Run();
     }
 }
+#endif

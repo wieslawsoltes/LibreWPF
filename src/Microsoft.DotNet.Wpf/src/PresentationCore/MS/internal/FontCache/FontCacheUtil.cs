@@ -398,6 +398,22 @@ namespace MS.Internal.FontCache
                     ? "/System/Library/Fonts"
                     : "/Library/Fonts";
             }
+            else if (OperatingSystem.IsAndroid())
+            {
+                path = Directory.Exists("/system/fonts")
+                    ? "/system/fonts"
+                    : Path.Combine(AppContext.BaseDirectory, "LibreWPF", "Fonts");
+            }
+            else if (OperatingSystem.IsIOS() || OperatingSystem.IsMacCatalyst())
+            {
+                path = Directory.Exists("/System/Library/Fonts")
+                    ? "/System/Library/Fonts"
+                    : Path.Combine(AppContext.BaseDirectory, "LibreWPF", "Fonts");
+            }
+            else if (OperatingSystem.IsBrowser())
+            {
+                path = Path.Combine(AppContext.BaseDirectory, "LibreWPF", "Fonts");
+            }
             else
             {
                 path = Directory.Exists("/usr/share/fonts")
@@ -405,8 +421,13 @@ namespace MS.Internal.FontCache
                     : AppContext.BaseDirectory;
             }
 
-            return Path.GetFullPath(path.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar))
-                + Path.DirectorySeparatorChar;
+            string trimmed = path.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+            if (trimmed.Length == 0)
+            {
+                return Path.DirectorySeparatorChar.ToString();
+            }
+
+            return Path.GetFullPath(trimmed) + Path.DirectorySeparatorChar;
         }
 
         /// <summary>
