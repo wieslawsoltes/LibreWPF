@@ -1,6 +1,6 @@
 param(
     [string] $PackageDirectory = "",
-    [string] $Version = "0.1.0-preview.74",
+    [string] $Version = "0.1.0-preview.76",
     [ValidateSet("x64", "arm64")]
     [string] $TargetArchitecture = "x64",
     [switch] $AllowEmulatedX64,

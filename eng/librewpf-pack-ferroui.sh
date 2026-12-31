@@ -8,7 +8,7 @@ if [[ ! -x "${dotnet}" ]]; then
 fi
 
 configuration="${LIBREWPF_CONFIGURATION:-Release}"
-package_version="${LIBREWPF_PACKAGE_VERSION:-0.1.0-preview.75}"
+package_version="${LIBREWPF_PACKAGE_VERSION:-0.1.0-preview.76}"
 progpu_package_version="${LIBREWPF_PROGPU_PACKAGE_VERSION:-${package_version}}"
 package_output="${LIBREWPF_PACKAGE_OUTPUT:-${repo_root}/artifacts/packages/${configuration}}"
 
