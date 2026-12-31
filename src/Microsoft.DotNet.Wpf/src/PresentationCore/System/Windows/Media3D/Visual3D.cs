@@ -2032,6 +2032,8 @@ namespace System.Windows.Media.Media3D
             VisualFlags flags,
             VisualProxyFlags proxyFlags)
         {
+            Visual3D start = e;
+            bool notifiedViewport = false;
             while ((e != null) &&
                    (!e.CheckFlagsAnd(flags) || !e.CheckFlagsOnAllChannels(proxyFlags)))
             {
@@ -2063,6 +2065,7 @@ namespace System.Windows.Media.Media3D
 
                         // continue propagating flags up the 2D world
                         Visual.PropagateFlags(viewport, flags, proxyFlags);
+                        notifiedViewport = true;
                     }
 
                     // Stop propagating.  We are at the root of the 3D subtree.
@@ -2070,6 +2073,20 @@ namespace System.Windows.Media.Media3D
                 }
 
                 e = e._3DParent;
+            }
+
+            if (!notifiedViewport && start != null && PortableMediaContextRenderService.IsEnabled)
+            {
+                Visual3D current = start;
+                while (current._3DParent != null)
+                {
+                    current = current._3DParent;
+                }
+
+                if (current.InternalVisualParent is Viewport3DVisual viewport)
+                {
+                    viewport.BumpPortableSubtreeVersion();
+                }
             }
         }
 

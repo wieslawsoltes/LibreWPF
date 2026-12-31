@@ -1,4 +1,4 @@
-<Project Sdk="LibreWPF.Sdk/0.1.0-preview.77">
+<Project Sdk="LibreWPF.Sdk/0.1.0-preview.78">
   <PropertyGroup>
     <OutputType>WinExe</OutputType>
     <TargetFramework Condition="'$(TargetFramework)' == ''">net10.0-windows</TargetFramework>

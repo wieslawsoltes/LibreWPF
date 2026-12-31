@@ -1714,6 +1714,10 @@ namespace System.Windows.Media
                 _promoteRenderOpToRender.Stop();
                 PortableMediaContextRenderService.RequestRender(invalidatedSource);
             }
+            else if (Channel == null && PortableMediaContextRenderService.IsEnabled)
+            {
+                PortableMediaContextRenderService.RequestRender(invalidatedSource);
+            }
         }
 
         /// <summary>

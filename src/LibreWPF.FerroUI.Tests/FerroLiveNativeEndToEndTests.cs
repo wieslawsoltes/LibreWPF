@@ -130,4 +130,147 @@ public sealed class FerroLiveNativeEndToEndTests : IDisposable
         Assert.True(textMetrics.Width > 0f);
         Assert.True(textMetrics.Height > 0f);
     }
+
+    [Fact]
+    public void LiveNativeAllCompiledBackends_RenderScenePixelsHitTestAndResources()
+    {
+        if (!FerroHostLibraryLoader.IsAvailable)
+        {
+            _output.WriteLine(
+                $"[FerroLiveNativeEndToEndTests] Native library '{FerroHostNative.LibraryName}' not available; skipping multi-backend matrix.");
+            return;
+        }
+
+        FerroHostCapabilities caps = FerroHostLibraryLoader.Capabilities;
+        var backends = new List<(LibreWpfRenderBackendKind Requested, FerroHostRenderBackend? ExpectedActive)>
+        {
+            (LibreWpfRenderBackendKind.Auto, null),
+        };
+
+        if ((caps & FerroHostCapabilities.RenVelloCpu) != 0)
+        {
+            backends.Add((LibreWpfRenderBackendKind.VelloCpu, FerroHostRenderBackend.VelloCpu));
+        }
+        if ((caps & FerroHostCapabilities.RenVelloHybrid) != 0)
+        {
+            backends.Add((LibreWpfRenderBackendKind.VelloHybrid, FerroHostRenderBackend.VelloHybrid));
+        }
+        if ((caps & FerroHostCapabilities.RenVelloGpu) != 0)
+        {
+            backends.Add((LibreWpfRenderBackendKind.VelloGpu, FerroHostRenderBackend.VelloGpu));
+        }
+        if ((caps & FerroHostCapabilities.RenSkia) != 0)
+        {
+            backends.Add((LibreWpfRenderBackendKind.Skia, FerroHostRenderBackend.Skia));
+        }
+        if ((caps & FerroHostCapabilities.RenSkiaGraphite) != 0)
+        {
+            backends.Add((LibreWpfRenderBackendKind.SkiaGraphite, FerroHostRenderBackend.SkiaGraphite));
+        }
+        if ((caps & FerroHostCapabilities.RenDirect2D) != 0)
+        {
+            backends.Add((LibreWpfRenderBackendKind.Direct2D, FerroHostRenderBackend.Direct2D));
+        }
+        if ((caps & FerroHostCapabilities.RenQuartz) != 0)
+        {
+            backends.Add((LibreWpfRenderBackendKind.Quartz, FerroHostRenderBackend.Quartz));
+        }
+        if ((caps & FerroHostCapabilities.RenProGpu) != 0)
+        {
+            backends.Add((LibreWpfRenderBackendKind.ProGpu, FerroHostRenderBackend.ProGpu));
+        }
+        if ((caps & FerroHostCapabilities.RenProGpuRust) != 0)
+        {
+            backends.Add((LibreWpfRenderBackendKind.ProGpuRust, FerroHostRenderBackend.ProGpuRust));
+        }
+        if ((caps & (FerroHostCapabilities.RenVelloCpu | FerroHostCapabilities.RenSkia)) != 0)
+        {
+            backends.Add((LibreWpfRenderBackendKind.SoftwareHeadless, FerroHostRenderBackend.SoftwareHeadless));
+        }
+
+        _output.WriteLine($"[MultiBackend] Testing {backends.Count} compiled FerroUI backends (caps={caps}):");
+
+        foreach ((LibreWpfRenderBackendKind requested, FerroHostRenderBackend? expectedActive) in backends)
+        {
+            FerroWpfPlatform.Unregister();
+            LibreWpfHostRegistry.Reset();
+
+            FerroWpfBackendProvider provider = FerroWpfPlatform.Register(new LibreWpfHostOptions
+            {
+                Backend = LibreWpfBackendKind.FerroUI,
+                WindowBackend = LibreWpfWindowBackendKind.Headless,
+                RenderBackend = requested,
+                Headless = true,
+            });
+
+            FerroRenderer renderer = provider.GetOrCreateRenderer();
+            if (expectedActive.HasValue)
+            {
+                Assert.Equal(expectedActive.Value, renderer.Backend);
+            }
+
+            using ILibreWpfCompositionTarget target = provider.CreateOffscreenCompositionTarget(160, 96, 1f);
+            target.DrawingSink.SetClearColor(LibreWpfColor.FromRgba(12, 18, 28, 255));
+
+            var redCard = new FerroSceneCommandRingTests.MockVisual
+            {
+                Bounds = new PortableRect(0, 0, 56, 48),
+                State = new PortableVisualState { HasOffset = true, Offset = new PortablePoint(12, 12) },
+                DrawingContent = new FerroSceneCommandRingTests.MockGeometryDrawing(
+                    new FerroSceneCommandRingTests.MockPrimitiveGeometrySource(
+                        PortablePrimitiveGeometry.Rectangle(new PortableRect(0, 0, 56, 48), 0, 0, PortableMatrix3x2.Identity)),
+                    new FerroSceneCommandRingTests.MockBrushSource(
+                        PortableBrush.SolidColor(new PortableColor(255, 225, 30, 30))),
+                    null),
+            };
+            var blueCard = new FerroSceneCommandRingTests.MockVisual
+            {
+                Bounds = new PortableRect(0, 0, 56, 48),
+                State = new PortableVisualState { HasOffset = true, Offset = new PortablePoint(84, 12) },
+                DrawingContent = new FerroSceneCommandRingTests.MockGeometryDrawing(
+                    new FerroSceneCommandRingTests.MockPrimitiveGeometrySource(
+                        PortablePrimitiveGeometry.Rectangle(new PortableRect(0, 0, 56, 48), 0, 0, PortableMatrix3x2.Identity)),
+                    new FerroSceneCommandRingTests.MockBrushSource(
+                        PortableBrush.SolidColor(new PortableColor(255, 30, 90, 235))),
+                    null),
+            };
+            var root = new FerroSceneCommandRingTests.MockVisual
+            {
+                Bounds = new PortableRect(0, 0, 160, 96),
+                Children = [redCard, blueCard],
+            };
+
+            Assert.NotEqual(0u, target.SyncVisualTree(root));
+            LibreWpfFrameStats stats = target.SubmitAndRender(0.0);
+            Assert.True(stats.VisualsRendered >= 2, $"Backend {requested} rendered {stats.VisualsRendered} visuals.");
+
+            byte[] rgba = target.ReadPixelsRgba(out uint w, out uint h, out uint stride);
+            Assert.Equal(160u, w);
+            Assert.Equal(96u, h);
+
+            int redOff = (int)(36 * stride + 40 * 4);
+            Assert.True(
+                rgba[redOff + 0] > 180 && rgba[redOff + 1] < 80 && rgba[redOff + 2] < 80 && rgba[redOff + 3] > 240,
+                $"Backend {requested} (active={renderer.Backend}) red pixel mismatch: ({rgba[redOff]},{rgba[redOff + 1]},{rgba[redOff + 2]},{rgba[redOff + 3]}).");
+
+            int blueOff = (int)(36 * stride + 112 * 4);
+            Assert.True(
+                rgba[blueOff + 0] < 80 && rgba[blueOff + 2] > 180 && rgba[blueOff + 3] > 240,
+                $"Backend {requested} (active={renderer.Backend}) blue pixel mismatch: ({rgba[blueOff]},{rgba[blueOff + 1]},{rgba[blueOff + 2]},{rgba[blueOff + 3]}).");
+
+            byte[] png = target.EncodePng();
+            Assert.True(png.Length > 32, $"Backend {requested} PNG too small: {png.Length}");
+            Assert.Equal(new byte[] { 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A }, png[..8]);
+
+            var hits = new LibreWpfHitTestResult[4];
+            int hitCount = target.HitTestPoint(40f, 36f, hits);
+            Assert.True(hitCount >= 1, $"Backend {requested} hit-test returned 0 hits.");
+            Assert.Same(redCard, hits[0].SourceVisual);
+
+            LibreWpfTextMetrics tm = provider.ActivePortableServices!.TextFormatting.MeasureText("LibreWPF", 14f);
+            Assert.True(tm.Width > 0f && tm.Height > 0f, $"Backend {requested} text measurement failed.");
+
+            _output.WriteLine($"  [PASS] {requested,-18} -> active={renderer.Backend,-18} red=({rgba[redOff]},{rgba[redOff + 1]},{rgba[redOff + 2]}) blue=({rgba[blueOff]},{rgba[blueOff + 1]},{rgba[blueOff + 2]}) png={png.Length}B");
+        }
+    }
 }
