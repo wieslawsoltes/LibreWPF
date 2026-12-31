@@ -2590,9 +2590,18 @@ namespace System.Windows.Media
         {
             ulong next = System.Threading.Interlocked.Increment(ref s_nextPortableSubtreeVersion);
             Visual current = this;
+            bool portableRenderEnabled = PortableMediaContextRenderService.IsEnabled;
             while (current != null)
             {
                 current._portableSubtreeVersion = next;
+                if (portableRenderEnabled && current.CheckFlagsOr(VisualFlags.ShouldPostRender))
+                {
+                    MediaContext mctx = MediaContext.From(current.Dispatcher);
+                    if (mctx.Channel == null)
+                    {
+                        mctx.PostRender(current);
+                    }
+                }
                 current = current._parent as Visual;
             }
         }

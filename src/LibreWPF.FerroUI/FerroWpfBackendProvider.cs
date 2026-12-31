@@ -325,6 +325,22 @@ public sealed class FerroWpfBackendProvider : ILibreWpfBackendProvider, IDisposa
                 return _sharedRenderer;
             }
 
+            // Ensure the OS EventLoop initializes first so ambient IPlatformGraphics
+            // (MetalPlatformGraphics, Win32Platform, FerroX11Platform) is published in
+            // FerroLocator before GPU renderers (Quartz, ProGpu, ProGpuRust, Skia,
+            // SkiaGraphite, VelloGpu, VelloHybrid, Direct2D) create their contexts.
+            if (_sharedEventLoop is null || _sharedEventLoop.IsDisposed)
+            {
+                try
+                {
+                    _ = GetOrCreateEventLoop();
+                }
+                catch (FerroHostException)
+                {
+                    // Allow pure offscreen/headless renderers to proceed even if native windowing is unavailable.
+                }
+            }
+
             FerroHostRenderBackend renBackend = MapRenderBackend(_options.RenderBackend);
             FerroHostRendererConfig cfg = FerroHostRendererConfig.CreateDefault(_options.MaxGpuCacheBytes);
             _sharedRenderer = FerroRenderer.Create(renBackend, cfg);

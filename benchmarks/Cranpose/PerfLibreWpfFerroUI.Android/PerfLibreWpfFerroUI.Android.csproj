@@ -5,7 +5,7 @@
     <LibreWpfRenderBackend Condition="'$(LibreWpfRenderBackend)' == ''">VelloCpu</LibreWpfRenderBackend>
     <LibreWpfThemes>Fluent</LibreWpfThemes>
     <LibreWpfFerroUiProjectPath>$(MSBuildThisFileDirectory)..\..\..\src\LibreWPF.FerroUI\LibreWPF.FerroUI.csproj</LibreWpfFerroUiProjectPath>
-    <ProGpuWpfManagedPackageVersion Condition="'$(ProGpuWpfManagedPackageVersion)' == ''">0.1.0-preview.77</ProGpuWpfManagedPackageVersion>
+    <ProGpuWpfManagedPackageVersion Condition="'$(ProGpuWpfManagedPackageVersion)' == ''">0.1.0-preview.78</ProGpuWpfManagedPackageVersion>
   </PropertyGroup>
 
   <Import Project="..\..\..\packaging\ProGPU.Wpf.Sdk\Sdk\Sdk.props" />

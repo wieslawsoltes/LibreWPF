@@ -2039,6 +2039,32 @@ public sealed class FerroWindowActivationBridge : IDisposable
     private int _idleWorkPending;
     private int _consecutiveNoopIdleFlushes;
     private bool _disposed;
+    private bool _hasPendingExternalSurface;
+    private FerroHostRawHandles _pendingExternalSurfaceHandles;
+    private uint _pendingExternalSurfaceWidth;
+    private uint _pendingExternalSurfaceHeight;
+    private float _pendingExternalSurfaceScale = 1f;
+
+    internal void SetPendingExternalSurface(in FerroHostRawHandles handles, uint width, uint height, float scale)
+    {
+        lock (_gate)
+        {
+            _pendingExternalSurfaceHandles = handles;
+            _pendingExternalSurfaceWidth = Math.Max(1u, width);
+            _pendingExternalSurfaceHeight = Math.Max(1u, height);
+            _pendingExternalSurfaceScale = float.IsFinite(scale) && scale is > 0f and <= 8f ? scale : 1f;
+            _hasPendingExternalSurface = handles.WindowKind != FerroHostRawWindowKind.None && handles.WindowPtr != 0UL;
+        }
+    }
+
+    internal void ClearPendingExternalSurface()
+    {
+        lock (_gate)
+        {
+            _hasPendingExternalSurface = false;
+            _pendingExternalSurfaceHandles = default;
+        }
+    }
 
     internal FerroWindowActivationBridge(FerroWpfBackendProvider provider, FerroPopupService popupService)
     {
@@ -2272,6 +2298,23 @@ public sealed class FerroWindowActivationBridge : IDisposable
                         // Soft neutral light slate backdrop for single-surface browser/mobile viewports
                         // so fixed-size / SizeToContent windows don't float over harsh pure black.
                         ferroTarget.SetClearColor(0xF1F5F9FFu);
+                    }
+                    bool hasPending;
+                    FerroHostRawHandles pendingHandles;
+                    uint pendingW;
+                    uint pendingH;
+                    float pendingScale;
+                    lock (_gate)
+                    {
+                        hasPending = _hasPendingExternalSurface && _orderedHosts.Count == 0;
+                        pendingHandles = _pendingExternalSurfaceHandles;
+                        pendingW = _pendingExternalSurfaceWidth;
+                        pendingH = _pendingExternalSurfaceHeight;
+                        pendingScale = _pendingExternalSurfaceScale;
+                    }
+                    if (hasPending)
+                    {
+                        host.AttachExternalSurface(in pendingHandles, pendingW, pendingH, pendingScale);
                     }
                 }
             }
@@ -2531,6 +2574,12 @@ public sealed class FerroWindowActivationBridge : IDisposable
     private int _stepLastIdleFlushTick = Environment.TickCount - 100;
 
     /// <summary>
+    /// <see langword="true"/> when the most recent <see cref="StepFrame"/> rendered and presented
+    /// a new frame to the primary host composition target.
+    /// </summary>
+    public bool LastStepPresentedFrame { get; private set; }
+
+    /// <summary>
     /// Executes one non-blocking frame turn (OS/injected event pump, dispatcher timers &amp; render flush,
     /// retained visual-tree sync, compositor submit &amp; render, and popup rendering).
     /// Driven by Android Choreographer, iOS CADisplayLink, or Browser <c>requestAnimationFrame</c>.
@@ -2625,6 +2674,10 @@ public sealed class FerroWindowActivationBridge : IDisposable
                 TryFlushDispatcherSafe(activationService, primaryHost.SourceWindow, "Input", null);
                 TryFlushDispatcherSafe(activationService, primaryHost.SourceWindow, "Render", null);
                 TryFlushDispatcherSafe(activationService, primaryHost.SourceWindow, "Background", BackgroundFlushTimeout);
+                if (HasAnyDirtyHost() || _popupService.HasAnyDirtyVisiblePopup())
+                {
+                    TryFlushDispatcherSafe(activationService, primaryHost.SourceWindow, "Render", null);
+                }
                 int nowIdleTick = Environment.TickCount;
                 int elapsedIdleMs = unchecked(nowIdleTick - _stepLastIdleFlushTick);
                 bool idleFlag = Interlocked.Exchange(ref _idleWorkPending, 0) != 0;
@@ -2679,6 +2732,7 @@ public sealed class FerroWindowActivationBridge : IDisposable
                 primaryHost.MarkRenderDirty();
             }
         }
+        bool presentedPrimary = false;
         for (int i = 0; i < _hostScratch.Count; i++)
         {
             FerroWpfWindowHost h = _hostScratch[i];
@@ -2717,9 +2771,14 @@ public sealed class FerroWindowActivationBridge : IDisposable
                     Console.WriteLine($"[FERRO_PERF] visuals={target.VisualTreeWalker.RetainedVisualCount} cmds={pendingCmds} flush={flushMs:F2}ms sync={syncMs:F2}ms ren={renMs:F2}ms rustUs={stats.FrameTimeUs} rendered={stats.VisualsRendered} culled={stats.VisualsCulled} dirty={stats.DirtyRectCount} full={stats.FullRedraw}");
                 }
                 h.MarkFramePresented();
+                if (ReferenceEquals(h, primaryHost))
+                {
+                    presentedPrimary = true;
+                }
             }
         }
 
+        LastStepPresentedFrame = presentedPrimary;
         _popupService.RenderDirtyPopups(nowSec);
         return true;
     }

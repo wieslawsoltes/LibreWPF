@@ -52,7 +52,6 @@ public sealed class FerroWpfWindowHost : ILibreWpfWindowHost
     private readonly ulong _windowId;
     private readonly object? _sourceWindow;
     private readonly bool _ownsWindow;
-    private readonly LibreWpfHitTestResult[] _hitTestScratch = new LibreWpfHitTestResult[16];
 
     private FerroWpfCompositionTarget? _compositionTarget;
     private IFerroPresentationSourceAdapter? _presentationSource;
@@ -273,7 +272,10 @@ public sealed class FerroWpfWindowHost : ILibreWpfWindowHost
         source.SetDeviceScale(_scaleFactor, _scaleFactor);
         source.SetClientSize(_width, _height);
         source.SetClientOrigin(_posX * _scaleFactor, _posY * _scaleFactor);
-        source.HitTestOverride = HitTestPresentationSource;
+        // Keep WPF's built-in Visual/UIElement hit-testing authoritative so IsHitTestVisible,
+        // transparent backgrounds (Background == null), AdornerLayer passthrough, Path geometry,
+        // and Viewport3D raycasting match Microsoft WPF instead of coarse compositor bounding boxes.
+        source.HitTestOverride = null;
         if (source.RawSource is IPortableNativeCaretHost caretHost)
         {
             _caretBridge ??= new FerroNativeCaretBridge(this);
@@ -318,25 +320,6 @@ public sealed class FerroWpfWindowHost : ILibreWpfWindowHost
         string? name = _presentationSource.RequestedCursorName;
         if (string.IsNullOrEmpty(name)) return;
         SetCursor(MapWpfCursorName(name));
-    }
-
-    private object? HitTestPresentationSource(double x, double y)
-    {
-        if (_disposed || _compositionTarget is null || !_compositionTarget.HasNativeTarget)
-        {
-            return null;
-        }
-
-        int count = _compositionTarget.HitTestPoint((float)x, (float)y, _hitTestScratch);
-        int limit = Math.Min(count, _hitTestScratch.Length);
-        for (int i = 0; i < limit; i++)
-        {
-            if (_hitTestScratch[i].SourceVisual is { } visual)
-            {
-                return visual;
-            }
-        }
-        return null;
     }
 
     public void Show()

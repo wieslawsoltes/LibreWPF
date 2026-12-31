@@ -175,6 +175,45 @@ public sealed class FerroWpfAllPlatformTests
         }
     }
 
+    [Fact]
+    public void WindowHostDoesNotOverrideAuthoritativeWpfHitTesting()
+    {
+        // Guard against regressing browser/desktop click handling by wiring coarse compositor
+        // bounding-box hit-testing as PresentationSource.HitTestOverride (which lets AdornerLayer
+        // intercept clicks intended for underlying WPF controls).
+        System.Reflection.MethodInfo? legacyOverride = typeof(FerroWpfWindowHost).GetMethod(
+            "HitTestPresentationSource",
+            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Public);
+        Assert.Null(legacyOverride);
+    }
+
+    [Fact]
+    public void ExternalHostSessionSupportsPendingWebCanvasSurfaceAndPresentedFrameTracking()
+    {
+        using var session = FerroWpfExternalHostSession.AttachOrCreate(
+            LibreWpfWindowBackendKind.Headless,
+            LibreWpfRenderBackendKind.ProGpu);
+        try
+        {
+            session.AttachSurface(
+                FerroHostRawWindowKind.WebCanvas,
+                FerroHostRawDisplayKind.Web,
+                windowPtr: 1UL,
+                displayPtr: 0UL,
+                physicalWidth: 1024u,
+                physicalHeight: 720u,
+                scaleFactor: 2f);
+
+            Assert.False(session.StepFrame(0.016));
+            Assert.False(session.LastStepPresentedFrame);
+            session.DetachSurface();
+        }
+        finally
+        {
+            FerroWpfPlatform.Unregister();
+        }
+    }
+
     private sealed class SimpleBoxVisual(double w, double h) : ProGPU.Wpf.Interop.IPortableVisualBoundsSource
     {
         public bool TryGetPortableVisualBounds(out ProGPU.Wpf.Interop.PortableVisualBounds bounds)

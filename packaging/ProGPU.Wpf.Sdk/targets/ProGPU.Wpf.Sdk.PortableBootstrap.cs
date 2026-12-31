@@ -186,7 +186,7 @@ internal static class ProGpuWpfSdkPortableBootstrap
             }
             if (string.IsNullOrWhiteSpace(renderBackend) || string.Equals(renderBackend, "Auto", global::System.StringComparison.OrdinalIgnoreCase))
             {
-                renderBackend = "VelloCpu";
+                renderBackend = global::System.OperatingSystem.IsBrowser() ? "ProGpu" : "VelloCpu";
             }
         }
         global::LibreWPF.FerroUI.FerroWpfPlatform.Bootstrap(windowBackend, renderBackend);

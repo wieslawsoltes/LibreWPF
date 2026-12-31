@@ -1,4 +1,4 @@
-// Zero-dependency Browser WebAssembly host bridge for LibreWPF on FerroUI.
+// Zero-dependency Browser WebAssembly host bridge for LibreWPF on FerroUI + ProGPU.
 
 const DOM_CODE_TO_FERRO_KEY = {
   Backspace: 2, Tab: 3, Enter: 6, NumpadEnter: 6, Pause: 7, CapsLock: 8,
@@ -45,14 +45,22 @@ export function attachFerroWpfCanvas(canvasId, callbacks) {
     throw new Error(`FerroUI WPF canvas '${canvasId}' not found.`);
   }
   canvas.style.touchAction = "none";
-  const ctx = canvas.getContext("2d", { alpha: false, desynchronized: true });
+  if (canvas.tabIndex < 0) {
+    canvas.tabIndex = 0;
+  }
+  canvas.style.outline = "none";
+
+  // In ProGPU direct GPU presentation mode (WebGPU / WebGL2), NEVER call getContext("2d")
+  // on the canvas because a canvas can only bind one rendering context type.
+  const directGpu = Boolean(callbacks.directGpu);
+  const ctx = directGpu ? null : canvas.getContext("2d", { alpha: false, desynchronized: true });
   let running = true;
   let rafId = 0;
   let imageData = null;
   let cachedRect = canvas.getBoundingClientRect();
 
   function syncSize() {
-    const dpr = Math.max(window.devicePixelRatio || 1, 1);
+    const dpr = Math.min(Math.max(window.devicePixelRatio || 1, 1), 2);
     cachedRect = canvas.getBoundingClientRect();
     const w = Math.max(1, Math.round(cachedRect.width * dpr));
     const h = Math.max(1, Math.round(cachedRect.height * dpr));
@@ -69,7 +77,9 @@ export function attachFerroWpfCanvas(canvasId, callbacks) {
   }
 
   function relPos(e) {
-    return [e.clientX - cachedRect.left, e.clientY - cachedRect.top];
+    const r = canvas.getBoundingClientRect();
+    cachedRect = r;
+    return [e.clientX - r.left, e.clientY - r.top];
   }
 
   const onPointerMove = (e) => {
@@ -81,7 +91,8 @@ export function attachFerroWpfCanvas(canvasId, callbacks) {
     }
   };
   const onPointerDown = (e) => {
-    canvas.setPointerCapture?.(e.pointerId);
+    canvas.focus?.({ preventScroll: true });
+    try { canvas.setPointerCapture?.(e.pointerId); } catch {}
     const [x, y] = relPos(e);
     if (e.pointerType === "touch" && callbacks.onTouch) {
       callbacks.onTouch(x, y, 0, e.pointerId || 1, mods(e));
@@ -146,12 +157,20 @@ export function attachFerroWpfCanvas(canvasId, callbacks) {
   function tick(ts) {
     if (!running) return;
     const frame = callbacks.onFrame?.(ts);
-    if (ctx && frame && frame.length >= canvas.width * canvas.height * 4) {
-      if (!imageData || imageData.width !== canvas.width || imageData.height !== canvas.height) {
-        imageData = ctx.createImageData(canvas.width, canvas.height);
+    if (!directGpu && ctx && frame && frame.length >= 4) {
+      const fw = callbacks.getFrameWidth?.() || canvas.width;
+      const fh = callbacks.getFrameHeight?.() || canvas.height;
+      if (fw > 0 && fh > 0 && frame.length >= fw * fh * 4) {
+        if (canvas.width !== fw || canvas.height !== fh) {
+          canvas.width = fw;
+          canvas.height = fh;
+        }
+        if (!imageData || imageData.width !== fw || imageData.height !== fh) {
+          imageData = ctx.createImageData(fw, fh);
+        }
+        imageData.data.set(frame.subarray(0, imageData.data.length));
+        ctx.putImageData(imageData, 0, 0);
       }
-      imageData.data.set(frame.subarray(0, imageData.data.length));
-      ctx.putImageData(imageData, 0, 0);
     }
     rafId = requestAnimationFrame(tick);
   }

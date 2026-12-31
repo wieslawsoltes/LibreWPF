@@ -27,21 +27,21 @@
     <ProGpuWpfStbImageSharpVersion Condition="'$(ProGpuWpfStbImageSharpVersion)' == ''">2.30.15</ProGpuWpfStbImageSharpVersion>
     <ProGpuWpfEnableWin32CompatShim>false</ProGpuWpfEnableWin32CompatShim>
     <ProGpuWpfSdkVersion Condition="'$(ProGpuWpfSdkVersion)' == '' And '$(_LibreWpfSdkPackageVersion)' != ''">$(_LibreWpfSdkPackageVersion)</ProGpuWpfSdkVersion>
-    <ProGpuWpfSdkVersion Condition="'$(ProGpuWpfSdkVersion)' == ''">0.1.0-preview.77</ProGpuWpfSdkVersion>
+    <ProGpuWpfSdkVersion Condition="'$(ProGpuWpfSdkVersion)' == ''">0.1.0-preview.78</ProGpuWpfSdkVersion>
     <ProGpuPackageVersion Condition="'$(ProGpuPackageVersion)' == '' And '$(_LibreWpfSdkProGpuPackageVersion)' != ''">$(_LibreWpfSdkProGpuPackageVersion)</ProGpuPackageVersion>
-    <ProGpuPackageVersion Condition="'$(ProGpuPackageVersion)' == ''">0.1.0-preview.77</ProGpuPackageVersion>
+    <ProGpuPackageVersion Condition="'$(ProGpuPackageVersion)' == ''">0.1.0-preview.78</ProGpuPackageVersion>
     <ProGpuWpfReferenceMode Condition="'$(ProGpuWpfReferenceMode)' == '' And ('$(ProGpuWpfManagedReferenceRoot)' != '' Or '$(ProGpuReferenceRoot)' != '')">LocalArtifacts</ProGpuWpfReferenceMode>
     <ProGpuWpfReferenceMode Condition="'$(ProGpuWpfReferenceMode)' == ''">Package</ProGpuWpfReferenceMode>
     <ProGpuWpfManagedPackageId Condition="'$(ProGpuWpfManagedPackageId)' == ''">LibreWPF.Transport</ProGpuWpfManagedPackageId>
     <LibreWpfBackend>FerroUI</LibreWpfBackend>
     <LibreWpfWindowBackend Condition="'$(LibreWpfWindowBackend)' == ''">Browser</LibreWpfWindowBackend>
-    <LibreWpfRenderBackend Condition="'$(LibreWpfRenderBackend)' == ''">VelloCpu</LibreWpfRenderBackend>
+    <LibreWpfRenderBackend Condition="'$(LibreWpfRenderBackend)' == ''">ProGpu</LibreWpfRenderBackend>
     <LibreWpfThemes Condition="'$(LibreWpfThemes)' == ''">Fluent</LibreWpfThemes>
     <LibreWpfFerroUiPackageVersion Condition="'$(LibreWpfFerroUiPackageVersion)' == ''">$(ProGpuWpfSdkVersion)</LibreWpfFerroUiPackageVersion>
     <LibreWpfAutoReferenceFerroUiRuntime Condition="'$(LibreWpfAutoReferenceFerroUiRuntime)' == ''">true</LibreWpfAutoReferenceFerroUiRuntime>
     <WasmBuildNative Condition="'$(WasmBuildNative)' == ''">true</WasmBuildNative>
-    <!-- Match Rust stable wasm32-unknown-emscripten std (-fexceptions) while keeping WASM SIMD128 enabled -->
-    <WasmEnableExceptionHandling Condition="'$(WasmEnableExceptionHandling)' == ''">false</WasmEnableExceptionHandling>
+    <!-- Match Rust stable wasm32-unknown-emscripten std native WASM exception handling (-fwasm-exceptions) while keeping WASM SIMD128 enabled -->
+    <WasmEnableExceptionHandling Condition="'$(WasmEnableExceptionHandling)' == ''">true</WasmEnableExceptionHandling>
     <WasmEnableSIMD Condition="'$(WasmEnableSIMD)' == ''">true</WasmEnableSIMD>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <_SuppressWpfTrimError>true</_SuppressWpfTrimError>

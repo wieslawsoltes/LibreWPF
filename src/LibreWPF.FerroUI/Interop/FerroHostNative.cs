@@ -1315,6 +1315,26 @@ public static unsafe class FerroHostLibraryLoader
                 s_lastLoadError = ex.Message;
             }
 
+            if (OperatingSystem.IsBrowser())
+            {
+                try
+                {
+                    FerroHostApi* internalApi = FerroHostNative.AppleStaticBootstrap.GetApi(FerroHostConstants.AbiVersion);
+                    if (ValidateApiTable(internalApi, out string? internalErr))
+                    {
+                        s_api = internalApi;
+                        s_loadedPath = "__Internal";
+                        s_lastLoadError = null;
+                        api = internalApi;
+                        return true;
+                    }
+                    s_lastLoadError = internalErr;
+                }
+                catch (Exception ex) when (ex is DllNotFoundException or EntryPointNotFoundException or BadImageFormatException or PlatformNotSupportedException)
+                {
+                }
+            }
+
             api = null;
             return false;
         }

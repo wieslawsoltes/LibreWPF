@@ -126,8 +126,8 @@ class FerroUiSdkTests(unittest.TestCase):
                             name
                             for name in packages
                             if name.startswith("Silk.NET.")
-                            or name.startswith("ProGPU.")
-                            or name in ("LibreWPF.ProGPU", "OpenFontSharp", "StbImageSharp")
+                            or (name.startswith("ProGPU.") and not name.startswith("ProGPU.FerroUI.Runtime."))
+                            or name in ("LibreWPF.ProGPU", "OpenFontSharp")
                         ]
                         self.assertEqual([], forbidden, f"Unexpected non-FerroUI packages: {forbidden}")
 
@@ -148,6 +148,9 @@ class FerroUiSdkTests(unittest.TestCase):
             ("LinuxFb", "VelloHybrid"),
             ("Android", "SkiaGraphite"),
             ("IOS", "SkiaGraphite"),
+            ("Browser", "ProGpu"),
+            ("Browser", "ProGPU"),
+            ("Browser", "ProGPURust"),
             ("Browser", "VelloCpu"),
         )
         with tempfile.TemporaryDirectory(prefix="librewpf-ferroui-matrix-") as temporary:
@@ -244,14 +247,20 @@ public static class DesktopModuleInit {
     [global::System.Runtime.CompilerServices.ModuleInitializer]
     internal static void Init() => Console.WriteLine("DESKTOP_MODULE_INIT");
 }
-public class Application { }
+public class Application {
+    public static System.Reflection.Assembly? ResourceAssembly { get; set; }
+}
 public class Clipboard { }
 }""",
             )
             make_project(
                 "TestFerroPlatform",
                 """namespace LibreWPF.FerroUI;
+public sealed class FerroMockWindowActivation { public bool IsExternalPumped { get; set; } }
+public sealed class FerroMockServices { public FerroMockWindowActivation WindowActivation { get; } = new(); }
+public sealed class FerroMockProvider { public FerroMockServices? ActivePortableServices => null; }
 public static class FerroWpfPlatform {
+    public static FerroMockProvider? CurrentProvider => null;
     public static void Bootstrap(string? windowBackend, string? renderBackend)
         => Console.WriteLine($"FERRO_BOOTSTRAP:{windowBackend}:{renderBackend}");
     public static void ActivatePortableServices()

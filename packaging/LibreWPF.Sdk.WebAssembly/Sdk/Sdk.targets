@@ -4,13 +4,13 @@
     <_LibreWpfIsMobileOrBrowser>true</_LibreWpfIsMobileOrBrowser>
     <LibreWpfBackend Condition="'$(LibreWpfBackend)' == '' Or '$(LibreWpfBackend)' == 'Auto'">FerroUI</LibreWpfBackend>
     <LibreWpfWindowBackend Condition="'$(LibreWpfWindowBackend)' == '' Or '$(LibreWpfWindowBackend)' == 'Auto'">Browser</LibreWpfWindowBackend>
-    <LibreWpfRenderBackend Condition="'$(LibreWpfRenderBackend)' == '' Or '$(LibreWpfRenderBackend)' == 'Auto'">VelloCpu</LibreWpfRenderBackend>
+    <LibreWpfRenderBackend Condition="'$(LibreWpfRenderBackend)' == '' Or '$(LibreWpfRenderBackend)' == 'Auto'">ProGpu</LibreWpfRenderBackend>
     <LibreWpfThemes Condition="'$(LibreWpfThemes)' == ''">Fluent</LibreWpfThemes>
     <OutputType Condition="'$(OutputType)' == 'WinExe'">Exe</OutputType>
     <ProGpuWpfEnableWin32CompatShim>false</ProGpuWpfEnableWin32CompatShim>
     <_SuppressWpfTrimError>true</_SuppressWpfTrimError>
     <TrimMode Condition="'$(TrimMode)' == ''">partial</TrimMode>
-    <WasmInitialHeapSize Condition="'$(WasmInitialHeapSize)' == ''">134217728</WasmInitialHeapSize>
+    <WasmInitialHeapSize Condition="'$(WasmInitialHeapSize)' == ''">67108864</WasmInitialHeapSize>
     <JsonSerializerIsReflectionEnabledByDefault Condition="'$(JsonSerializerIsReflectionEnabledByDefault)' == ''">true</JsonSerializerIsReflectionEnabledByDefault>
     <ProGpuWpfUseWpfMarkup Condition="'$(ProGpuWpfUseWpfMarkup)' == '' And '$(UseWPF)' != ''">$(UseWPF)</ProGpuWpfUseWpfMarkup>
     <ProGpuWpfUseWpfMarkup Condition="'$(ProGpuWpfUseWpfMarkup)' == ''">true</ProGpuWpfUseWpfMarkup>
