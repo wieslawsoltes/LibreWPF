@@ -12,15 +12,15 @@
     <NoWarn>$(NoWarn);NU5128</NoWarn>
   </PropertyGroup>
   <ItemGroup>
-    <None Include="Sdk\**\*" Pack="true" PackagePath="Sdk\" />
+    <None Include="Sdk\**\*" Pack="true" PackagePath="Sdk" />
     <None Include="$(IntermediateOutputPath)LibreWPF.Sdk.Version.props"
           Pack="true"
-          PackagePath="Sdk\"
+          PackagePath="Sdk"
           Visible="false" />
-    <None Include="..\ProGPU.Wpf.Sdk\targets\**\*" Pack="true" PackagePath="targets\%(RecursiveDir)" />
-    <None Include="..\..\benchmarks\Cranpose\Assets\fonts\Roboto-Regular.ttf" Pack="true" PackagePath="assets\LibreWPF\Fonts\" />
-    <None Include="..\..\benchmarks\Cranpose\Assets\fonts\Roboto-Bold.ttf" Pack="true" PackagePath="assets\LibreWPF\Fonts\" />
-    <None Include="..\..\benchmarks\Cranpose\Assets\fonts\README.md" Pack="true" PackagePath="assets\LibreWPF\Fonts\" />
+    <None Include="..\ProGPU.Wpf.Sdk\targets\**\*" Pack="true" PackagePath="targets" />
+    <None Include="..\..\benchmarks\Cranpose\Assets\fonts\Roboto-Regular.ttf" Pack="true" PackagePath="assets\LibreWPF\Fonts" />
+    <None Include="..\..\benchmarks\Cranpose\Assets\fonts\Roboto-Bold.ttf" Pack="true" PackagePath="assets\LibreWPF\Fonts" />
+    <None Include="..\..\benchmarks\Cranpose\Assets\fonts\README.md" Pack="true" PackagePath="assets\LibreWPF\Fonts" />
     <None Include="$(ArtifactsBinDir)PresentationBuildTasks\$(Configuration)\net10.0\**\*"
           Pack="true"
           PackagePath="tools\net10.0"
