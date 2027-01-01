@@ -1845,6 +1845,51 @@ public class PortableTextLineTests
         }
     }
 
+    [PortableMediaFact]
+    public void EmbeddedObjectAllowsStandardUnderlineAndRejectsUnsupportedDecorations()
+    {
+        using var registration = PortableWpfServiceRegistry.RegisterTextFormatting(new InlineProvider());
+        using var formatter = new TextFormatterImp();
+        var family = new FontFamily(Path.Combine(AppContext.BaseDirectory, "LibreWPF", "Fonts", "Inter-Medium.ttf") + "#Inter");
+
+        var underlined = new Properties(family) { Decorations = TextDecorations.Underline };
+        using var line = formatter.FormatLine(
+            new DocumentSource([new EmbeddedObject(underlined)]), 0, 800,
+            new ParagraphProperties(underlined, true, false, TextWrapping.NoWrap), null, new TextRunCache());
+        Assert.Equal(8, line.Width);
+        _ = DrawLeaves(line).ToArray();
+
+        var strikethrough = new Properties(family) { Decorations = TextDecorations.Strikethrough };
+        Assert.Contains("decorations", Assert.Throws<PlatformNotSupportedException>(() =>
+            formatter.FormatLine(
+                new DocumentSource([new EmbeddedObject(strikethrough)]), 0, 800,
+                new ParagraphProperties(strikethrough, true, false, TextWrapping.NoWrap), null, new TextRunCache())).Message);
+    }
+
+    private sealed class InlineProvider : IPortableInlineTextFormatting, IPortableInlineTextParagraph
+    {
+        private PortableTextInlineObjectPlacement[] _placements = [];
+        public uint ResolveLanguage(string ietfLanguageTag) => 0x454E4720U;
+        public IPortableTextParagraph Format(in PortableTextParagraphRequest request) => this;
+        public IPortableInlineTextParagraph FormatInline(
+            in PortableTextParagraphRequest request,
+            ReadOnlySpan<PortableTextStyleMetrics> styleMetrics,
+            ReadOnlySpan<PortableTextInlineObject> inlineObjects)
+        {
+            _placements = [new PortableTextInlineObjectPlacement(0, 0, 0, 0, 9, 8, 12)];
+            return this;
+        }
+        public ReadOnlyMemory<PortableTextGlyph> Glyphs => ReadOnlyMemory<PortableTextGlyph>.Empty;
+        public ReadOnlyMemory<PortableTextLineInfo> Lines => new PortableTextLineInfo[] { new(0, 0, 0, 1, 8, 0, 12) };
+        public ReadOnlyMemory<PortableTextInlineObjectPlacement> InlineObjects => _placements;
+        public float GetBaselineOffset(int lineIndex) => 9;
+        public PortableTextHit HitTest(int lineIndex, float distance) => new(0, false);
+        public float GetCaretDistance(int lineIndex, PortableTextHit hit) => hit.Position == 0 ? 0 : 8;
+        public int GetNextLogicalCaret(int lineIndex, int position, bool previous) => previous ? 0 : 1;
+        public int GetSelection(int lineIndex, int start, int end, Span<PortableRect> rectangles)
+        { rectangles[0] = new(0, 0, 8, 12); return 1; }
+    }
+
     private static IEnumerable<Drawing> DrawLeaves(TextLine line)
     {
         var visual = new DrawingVisual();

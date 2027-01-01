@@ -136,6 +136,14 @@ namespace System.Windows.Interop
             data.RaiseIdle();
         }
 
+        internal static void RaiseIdleIfSubscribed()
+        {
+            if (Thread.GetData(_threadSlot) is ComponentDispatcherThread data)
+            {
+                data.RaiseIdle();
+            }
+        }
+
         /// <summary>
         /// The message loop pumper calls this for every keyboard message.
         /// </summary>

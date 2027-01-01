@@ -46,6 +46,47 @@ public partial class PortableWindowActivationServiceTests
     }
 
     [PortableInputFact]
+    public void PortableShowAttachesRootBeforeSourceInitialized()
+    {
+        RunInUiApartment(() =>
+        {
+            using IPortablePresentationSourceHost host = PortablePresentationSourceHost.Create();
+            var window = new Window { Width = 240, Height = 120 };
+            PresentationSource? sourceDuringInitialized = null;
+            int attachCalls = 0;
+            window.SourceInitialized += (_, _) => sourceDuringInitialized = PresentationSource.FromVisual(window);
+
+            PortableWindowActivationService.RegisterCallbacks(new PortableWindowActivationCallbacks(
+                activate: value => value,
+                show: _ => { },
+                getHandle: _ => host.Handle)
+            {
+                AttachRoot = value =>
+                {
+                    attachCalls++;
+                    if (ReferenceEquals(value, window))
+                    {
+                        host.RootVisual = window;
+                    }
+                }
+            });
+            try
+            {
+                window.Show();
+                Assert.Equal(1, attachCalls);
+                HwndSource hwndSource = Assert.IsType<HwndSource>(sourceDuringInitialized);
+                Assert.Equal(host.Handle, hwndSource.Handle);
+            }
+            finally
+            {
+                host.RootVisual = null;
+                if (!window.IsDisposed) window.Close();
+                PortableWindowActivationService.Clear();
+            }
+        });
+    }
+
+    [PortableInputFact]
     public void MenuEntryWithoutFocusUsesActiveVisibleUnblockedPortableWindow()
     {
         RunInUiApartment(() =>

@@ -7721,6 +7721,11 @@ namespace System.Windows
                     GetPortableWindowStyle());
             }
 
+            if (duringShow)
+            {
+                PortableWindowActivationService.AttachRoot(_portableWindowActivation);
+            }
+
             OnSourceInitialized(EventArgs.Empty);
             return true;
         }

@@ -145,6 +145,28 @@ public class PortableDispatcherFlushTests
         }
     });
 
+    [Fact]
+    public void ApplicationIdleFlushRaisesComponentDispatcherThreadIdleWhenSubscribed() => Run(window =>
+    {
+        int idleCount = 0;
+        EventHandler handler = (_, _) => idleCount++;
+        Interop.ComponentDispatcher.ThreadIdle += handler;
+        try
+        {
+            Assert.True(PortableWindowActivationService.FlushDispatcherOperations(
+                window, DispatcherPriority.Background, TimeSpan.FromSeconds(1)));
+            Assert.Equal(0, idleCount);
+
+            Assert.True(PortableWindowActivationService.FlushDispatcherOperations(
+                window, DispatcherPriority.ApplicationIdle, TimeSpan.FromSeconds(1)));
+            Assert.Equal(1, idleCount);
+        }
+        finally
+        {
+            Interop.ComponentDispatcher.ThreadIdle -= handler;
+        }
+    });
+
     private static bool Flush(Window window) => PortableWindowActivationService.FlushDispatcherOperations(
         window, DispatcherPriority.Background, TimeSpan.FromSeconds(1));
 

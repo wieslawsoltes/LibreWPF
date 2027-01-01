@@ -53,6 +53,7 @@ namespace System.Windows.Forms.Integration
 
         public static void EnableWindowsFormsInterop()
         {
+            WindowsFormsHost.EnsurePortableWinFormsPlatformRegistered();
             if (!_messageFilterInstalledOnThread)
             {
                 SW.Interop.ComponentDispatcher.ThreadFilterMessage += new ThreadMessageEventHandler(ThreadMessageFilter);

@@ -31,7 +31,7 @@ namespace System.Windows.Forms.Integration
     [System.ComponentModel.DesignerCategory("code")]
     [ContentProperty("Child")]
     [DefaultEvent("ChildChanged")]
-    public class WindowsFormsHost : HwndHost, IKeyboardInputSink
+    public partial class WindowsFormsHost : HwndHost, IKeyboardInputSink
     {
         private SWM.Brush _cachedBackbrush;
 
@@ -248,6 +248,7 @@ namespace System.Windows.Forms.Integration
             returnSize.Width = Math.Min(returnSize.Width, constraint.Width);
             returnSize.Height = Math.Min(returnSize.Height, constraint.Height);
 
+            MeasurePortableVisualHost(returnSize);
             return returnSize;
         }
 
@@ -286,6 +287,7 @@ namespace System.Windows.Forms.Integration
             {
                 _propertyMap.OnPropertyChanged(this, nameof(Background), this.Background);
             }
+            ArrangePortableVisualHost(returnSize, targetSize);
             return returnSize;
         }
         #endregion Layout
@@ -341,6 +343,7 @@ namespace System.Windows.Forms.Integration
         {
             oldChild?.GotFocus -= new EventHandler(this.OnChildGotFocus);
             this.Child?.GotFocus += new EventHandler(this.OnChildGotFocus);
+            NotifyPortableChildChanged(oldChild, this.Child);
 
             if (ChildChanged != null)
             {
@@ -491,6 +494,11 @@ namespace System.Windows.Forms.Integration
                 HostContainerInternal.CreateControl();
             }
 
+            if (TryBuildPortableChildWindow(hwndParent, out HandleRef portableHandle))
+            {
+                return portableHandle;
+            }
+
             UnsafeNativeMethods.SetParent(/* child = */ HostContainerInternal.Handle, /* parent = */ _hwndParent.Handle);
             return new HandleRef(HostContainerInternal, HostContainerInternal.Handle);
         }
@@ -504,6 +512,17 @@ namespace System.Windows.Forms.Integration
             //For keyboard interop (remove this control from the list)
             //This line shouldn't be necessary since the list cleans itself, but it's good to be tidy.
             ApplicationInterop.ThreadWindowsFormsHostList.Remove(this);
+
+            if (IsPortableChildHosted)
+            {
+                // Portable HwndHost calls DestroyWindowCore whenever the host detaches
+                // from a visual tree (for example when AvalonDock switches tabs), whereas
+                // Win32 reparents the child HWND to the parking window without destroying it.
+                // Keep HostContainerInternal alive until WindowsFormsHost.Dispose(true) so
+                // reattaching to a visual tree can rebuild the portable child cleanly.
+                DisposePortableChildWindow();
+                return;
+            }
 
             HostContainerInternal?.Dispose();
         }
@@ -746,6 +765,11 @@ namespace System.Windows.Forms.Integration
 
         public void HandleChildActivate()
         {
+            if (!OperatingSystem.IsWindows() || _host?.IsPortableChildHosted == true)
+            {
+                return;
+            }
+
             IntPtr focusHwnd = UnsafeNativeMethods.GetFocus();
             try
             {
@@ -967,6 +991,11 @@ namespace System.Windows.Forms.Integration
         /// </summary>
         internal void UpdateUIState(int uiAction)
         {
+            if (!OperatingSystem.IsWindows() || _host?.IsPortableChildHosted == true)
+            {
+                return;
+            }
+
             Debug.Assert(uiAction == NativeMethods.UIS_INITIALIZE || uiAction == NativeMethods.UIS_SET, "Unexpected uiAction");
             int toSet = NativeMethods.UISF_HIDEACCEL | NativeMethods.UISF_HIDEFOCUS;
             if (UnsafeNativeMethods.SendMessage(new HandleRef(this, this.Handle),

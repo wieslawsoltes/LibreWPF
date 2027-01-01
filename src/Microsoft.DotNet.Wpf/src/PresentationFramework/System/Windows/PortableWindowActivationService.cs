@@ -19,6 +19,7 @@ namespace System.Windows
         private static bool s_nativeInputPumpBridged;
         private static Func<object, object> _activate;
         private static Func<object, object> _createHidden;
+        private static Action<object> _attachRoot;
         private static Action<object> _show;
         private static Action<object> _hide;
         private static Action<object, object> _setWindowState;
@@ -156,6 +157,7 @@ namespace System.Windows
             Volatile.Write(ref _requestActivation, callbacks.RequestActivation);
             Volatile.Write(ref _setIcon, callbacks.SetIcon);
             Volatile.Write(ref _createHidden, callbacks.CreateHidden);
+            Volatile.Write(ref _attachRoot, callbacks.AttachRoot);
             Volatile.Write(ref _showSystemMenu, callbacks.ShowSystemMenu);
             Volatile.Write(ref _getFrameInsets, callbacks.GetFrameInsets);
             Volatile.Write(ref _requiresSourceFixedCaption, callbacks.RequiresSourceFixedCaption);
@@ -167,6 +169,7 @@ namespace System.Windows
         {
             Volatile.Write(ref _activate, null);
             Volatile.Write(ref _createHidden, null);
+            Volatile.Write(ref _attachRoot, null);
             Volatile.Write(ref _showSystemMenu, null);
             Volatile.Write(ref _getFrameInsets, null);
             Volatile.Write(ref _requiresSourceFixedCaption, null);
@@ -218,6 +221,11 @@ namespace System.Windows
         internal static void Show(object activation)
         {
             Volatile.Read(ref _show)?.Invoke(activation);
+        }
+
+        internal static void AttachRoot(object activation)
+        {
+            Volatile.Read(ref _attachRoot)?.Invoke(activation);
         }
 
         internal static bool TryRequestActivation(object activation)
@@ -1275,10 +1283,21 @@ namespace System.Windows
                 (timeout.TotalMilliseconds >= 1 && timeout.TotalMilliseconds <= Int32.MaxValue);
             if (canShortcutTimeout && typedWindow.Dispatcher.CanCompletePortableFlushWithoutFrame(markerPriority))
             {
+                if (markerPriority == DispatcherPriority.ApplicationIdle)
+                {
+                    Interop.ComponentDispatcher.RaiseIdleIfSubscribed();
+                }
+
                 return true;
             }
 
-            return FlushDispatcherOperationsWithFrame(typedWindow, markerPriority, timeout);
+            bool completed = FlushDispatcherOperationsWithFrame(typedWindow, markerPriority, timeout);
+            if (completed && markerPriority == DispatcherPriority.ApplicationIdle)
+            {
+                Interop.ComponentDispatcher.RaiseIdleIfSubscribed();
+            }
+
+            return completed;
         }
 
         private static bool FlushDispatcherOperationsWithFrame(Window typedWindow, DispatcherPriority markerPriority, TimeSpan timeout)
