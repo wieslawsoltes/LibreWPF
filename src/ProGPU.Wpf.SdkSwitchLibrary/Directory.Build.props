@@ -10,7 +10,7 @@
   </PropertyGroup>
 
   <PropertyGroup>
-    <LibreWpfSdkSwitchPackageVersion>0.1.0-preview.80</LibreWpfSdkSwitchPackageVersion>
+    <LibreWpfSdkSwitchPackageVersion>0.1.0-preview.81</LibreWpfSdkSwitchPackageVersion>
     <ProGpuWpfSdkSwitchPackageVersion Condition="'$(PROGPU_WPF_PROGPU_PACKAGE_VERSION)' != ''">$(PROGPU_WPF_PROGPU_PACKAGE_VERSION)</ProGpuWpfSdkSwitchPackageVersion>
     <ProGpuWpfSdkSwitchPackageVersion Condition="'$(ProGpuWpfSdkSwitchPackageVersion)' == ''">0.1.0-preview.79</ProGpuWpfSdkSwitchPackageVersion>
     <RestorePackagesPath>$([System.IO.Path]::GetFullPath('$(MSBuildThisFileDirectory)../../artifacts/nuget/ProGPU.Wpf.SdkSwitchSmoke'))</RestorePackagesPath>

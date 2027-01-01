@@ -286,7 +286,7 @@
   </ItemGroup>
 
   <ItemGroup Condition="'$(ProGpuWpfUsePortableFrameworkReferences)' == 'true' And '$(ProGpuWpfReferenceMode)' == 'Package' And '$(ManagePackageVersionsCentrally)' != 'true' And '$(_LibreWpfIsFerroUiBackend)' == 'true' And '$(LibreWpfFerroUiProjectPath)' == ''">
-    <PackageReference Include="LibreWPF.Interop" Version="$(ProGpuWpfManagedPackageVersion)" />
+    <PackageReference Include="LibreWPF.Interop" Version="$(ProGpuPackageVersion)" />
     <PackageReference Include="LibreWPF.Hosting" Version="$(LibreWpfFerroUiPackageVersion)" />
     <PackageReference Include="LibreWPF.FerroUI" Version="$(LibreWpfFerroUiPackageVersion)" />
   </ItemGroup>
@@ -314,7 +314,7 @@
   </ItemGroup>
 
   <ItemGroup Condition="'$(ProGpuWpfUsePortableFrameworkReferences)' == 'true' And '$(ProGpuWpfReferenceMode)' == 'Package' And '$(ManagePackageVersionsCentrally)' == 'true' And '$(_LibreWpfIsFerroUiBackend)' == 'true' And '$(LibreWpfFerroUiProjectPath)' == ''">
-    <PackageReference Include="LibreWPF.Interop" VersionOverride="$(ProGpuWpfManagedPackageVersion)" />
+    <PackageReference Include="LibreWPF.Interop" VersionOverride="$(ProGpuPackageVersion)" />
     <PackageReference Include="LibreWPF.Hosting" VersionOverride="$(LibreWpfFerroUiPackageVersion)" />
     <PackageReference Include="LibreWPF.FerroUI" VersionOverride="$(LibreWpfFerroUiPackageVersion)" />
   </ItemGroup>

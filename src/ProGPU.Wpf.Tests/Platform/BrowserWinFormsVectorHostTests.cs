@@ -77,4 +77,29 @@ public sealed class BrowserWinFormsVectorHostTests
         Assert.Contains("LibreVectorGraphicsBridge.TryCreateSession", hostSource, StringComparison.Ordinal);
         Assert.DoesNotContain("WgpuContext", sinkSource, StringComparison.Ordinal);
     }
+
+    [Fact]
+    public void FerroUiPackaging_PinsLibreWpfInteropToProGpuPackageVersion()
+    {
+        string sdkTargets = File.ReadAllText(Path.Combine(
+            s_repoRoot, "packaging", "ProGPU.Wpf.Sdk", "targets", "ProGPU.Wpf.Sdk.targets"));
+        string hostingCsproj = File.ReadAllText(Path.Combine(
+            s_repoRoot, "src", "LibreWPF.Hosting", "LibreWPF.Hosting.csproj"));
+        string ferrouiCsproj = File.ReadAllText(Path.Combine(
+            s_repoRoot, "src", "LibreWPF.FerroUI", "LibreWPF.FerroUI.csproj"));
+        string packScript = File.ReadAllText(Path.Combine(
+            s_repoRoot, "eng", "librewpf-pack-ferroui.sh"));
+
+        Assert.DoesNotContain(
+            "<PackageReference Include=\"LibreWPF.Interop\" Version=\"$(ProGpuWpfManagedPackageVersion)\" />",
+            sdkTargets,
+            StringComparison.Ordinal);
+        Assert.DoesNotContain(
+            "<PackageReference Include=\"LibreWPF.Interop\" VersionOverride=\"$(ProGpuWpfManagedPackageVersion)\" />",
+            sdkTargets,
+            StringComparison.Ordinal);
+        Assert.Contains("_LibreWpfPinProGpuPackDependencyVersions", hostingCsproj, StringComparison.Ordinal);
+        Assert.Contains("_LibreWpfPinProGpuPackDependencyVersions", ferrouiCsproj, StringComparison.Ordinal);
+        Assert.Contains("-p:ProGpuRuntimePackageVersion=\"${progpu_package_version}\"", packScript, StringComparison.Ordinal);
+    }
 }

@@ -15,4 +15,20 @@
   <ItemGroup>
     <ProjectReference Include="..\ProGPU.Wpf.Interop\ProGPU.Wpf.Interop.csproj" />
   </ItemGroup>
+
+  <Target Name="_LibreWpfPinProGpuPackDependencyVersions"
+          AfterTargets="_GetProjectReferenceVersions"
+          Condition="'$(IsPackable)' == 'true'">
+    <PropertyGroup>
+      <_LibreWpfPinnedProGpuVersion Condition="'$(ProGpuRuntimePackageVersion)' != ''">$(ProGpuRuntimePackageVersion)</_LibreWpfPinnedProGpuVersion>
+      <_LibreWpfPinnedProGpuVersion Condition="'$(_LibreWpfPinnedProGpuVersion)' == '' And '$(ProGpuPackageVersion)' != ''">$(ProGpuPackageVersion)</_LibreWpfPinnedProGpuVersion>
+    </PropertyGroup>
+    <ItemGroup Condition="'$(_LibreWpfPinnedProGpuVersion)' != ''">
+      <_ProjectReferencesWithVersions
+        Update="@(_ProjectReferencesWithVersions)"
+        Condition="'%(_ProjectReferencesWithVersions.Filename)' == 'ProGPU.Wpf.Interop'">
+        <ProjectVersion>$(_LibreWpfPinnedProGpuVersion)</ProjectVersion>
+      </_ProjectReferencesWithVersions>
+    </ItemGroup>
+  </Target>
 </Project>

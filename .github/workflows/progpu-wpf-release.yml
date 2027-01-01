@@ -6,7 +6,7 @@ on:
       version:
         description: NuGet package version to build.
         required: true
-        default: 0.1.0-preview.80
+        default: 0.1.0-preview.81
       progpu_version:
         description: Exact immutable ProGPU package version consumed by LibreWPF.
         required: true
@@ -254,7 +254,7 @@ jobs:
             ./eng/librewpf-pack-ferroui.sh
           # LibreWPF.Interop is already staged in NonShipping from the immutable ProGPU release;
           # remove the duplicate copy so gh release create never sees a duplicate asset name.
-          rm -f "artifacts/packages/Release/FerroUI/LibreWPF.Interop.${PROGPU_WPF_DEV_PACKAGE_VERSION}.nupkg"
+          rm -f "artifacts/packages/Release/FerroUI/LibreWPF.Interop."*.nupkg
 
       - name: Validate complete NuGet upload size inventory
         run: python3 external/ProGPU/eng/progpu-verify-package-sizes.py artifacts/packages/Release/NonShipping artifacts/packages/Release/FerroUI
