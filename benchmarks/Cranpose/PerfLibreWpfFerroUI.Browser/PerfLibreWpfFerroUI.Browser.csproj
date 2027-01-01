@@ -1,7 +1,7 @@
 <Project>
   <PropertyGroup>
     <LibreWpfFerroUiProjectPath>$(MSBuildThisFileDirectory)..\..\..\src\LibreWPF.FerroUI\LibreWPF.FerroUI.csproj</LibreWpfFerroUiProjectPath>
-    <ProGpuWpfManagedPackageVersion Condition="'$(ProGpuWpfManagedPackageVersion)' == ''">0.1.0-preview.79</ProGpuWpfManagedPackageVersion>
+    <ProGpuWpfManagedPackageVersion Condition="'$(ProGpuWpfManagedPackageVersion)' == ''">0.1.0-preview.80</ProGpuWpfManagedPackageVersion>
   </PropertyGroup>
 
   <Import Project="..\..\..\packaging\LibreWPF.Sdk.WebAssembly\Sdk\Sdk.props" />
