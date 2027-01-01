@@ -328,7 +328,9 @@ internal static class ProGpuWpfSdkPortableBootstrap
             }
 
             string targetDir = "/LibreWPF/Fonts";
+            string drawingFontsDir = "/fonts";
             global::System.IO.Directory.CreateDirectory(targetDir);
+            global::System.IO.Directory.CreateDirectory(drawingFontsDir);
             for (int i = 0; i < names.Length; i++)
             {
                 string resName = names[i];
@@ -344,19 +346,29 @@ internal static class ProGpuWpfSdkPortableBootstrap
                 }
 
                 string destPath = global::System.IO.Path.Combine(targetDir, fileName);
-                if (global::System.IO.File.Exists(destPath) && new global::System.IO.FileInfo(destPath).Length > 0)
+                if (!global::System.IO.File.Exists(destPath) || new global::System.IO.FileInfo(destPath).Length == 0)
                 {
-                    continue;
+                    using global::System.IO.Stream? src = asm.GetManifestResourceStream(resName);
+                    if (src is null)
+                    {
+                        continue;
+                    }
+
+                    using global::System.IO.FileStream dst = global::System.IO.File.Create(destPath);
+                    src.CopyTo(dst);
                 }
 
-                using global::System.IO.Stream? src = asm.GetManifestResourceStream(resName);
-                if (src is null)
+                // Also mirror non-symbol UI fonts into /fonts so ProGPU.Text / System.Drawing
+                // SystemFonts.DefaultFont resolves them automatically on Browser WASM.
+                if (fileName.EndsWith(".ttf", global::System.StringComparison.OrdinalIgnoreCase) &&
+                    fileName.IndexOf("Symbols", global::System.StringComparison.OrdinalIgnoreCase) < 0)
                 {
-                    continue;
+                    string drawingDest = global::System.IO.Path.Combine(drawingFontsDir, fileName);
+                    if (!global::System.IO.File.Exists(drawingDest) || new global::System.IO.FileInfo(drawingDest).Length == 0)
+                    {
+                        global::System.IO.File.Copy(destPath, drawingDest, overwrite: true);
+                    }
                 }
-
-                using global::System.IO.FileStream dst = global::System.IO.File.Create(destPath);
-                src.CopyTo(dst);
             }
         }
         catch

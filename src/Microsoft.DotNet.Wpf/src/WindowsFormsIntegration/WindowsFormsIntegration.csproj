@@ -40,6 +40,7 @@
     <Compile Include="System\Windows\Integration\WindowsFormsHost.cs" />
     <Compile Include="System\Windows\Integration\WindowsFormsHost.Portable.cs" />
     <Compile Include="System\Windows\Integration\WpfEmbeddedLibrePlatform.cs" Condition="'$(ProGpuWpfCanonicalWinFormsAssemblyRoot)' != ''" />
+    <Compile Include="System\Windows\Integration\WpfVectorDrawSink.cs" Condition="'$(ProGpuWpfCanonicalWinFormsAssemblyRoot)' != ''" />
     <Compile Include="System\Windows\Integration\WindowsFormsHostPropertyMap.cs" />
   </ItemGroup>
   <ItemGroup>

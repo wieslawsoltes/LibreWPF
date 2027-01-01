@@ -139,6 +139,10 @@ namespace System.Windows.Forms.Integration
             private readonly HashSet<SWF.Control> _subscribedControls = new();
             private SD.Bitmap _renderBitmap;
             private WriteableBitmap _wpfBitmap;
+#if LIBREWINFORMS_CANONICAL_INTEGRATION
+            private ILibreVectorRecordingSession _vectorSession;
+            private WpfVectorDrawSink _vectorSink;
+#endif
             private int _repaintQueued;
             private bool _disposed;
 
@@ -258,6 +262,13 @@ namespace System.Windows.Forms.Integration
                 {
                     return;
                 }
+
+#if LIBREWINFORMS_CANONICAL_INTEGRATION
+                if (TryRenderVector(drawingContext, child, widthDip, heightDip, pixelWidth, pixelHeight, dpiX, dpiY))
+                {
+                    return;
+                }
+#endif
 
                 EnsureSurfaces(pixelWidth, pixelHeight, dpiX, dpiY);
                 if (_renderBitmap == null || _wpfBitmap == null)
@@ -612,6 +623,108 @@ namespace System.Windows.Forms.Integration
                 }
             }
 
+#if LIBREWINFORMS_CANONICAL_INTEGRATION
+            private bool TryRenderVector(
+                DrawingContext drawingContext,
+                SWF.Control child,
+                double widthDip,
+                double heightDip,
+                int pixelWidth,
+                int pixelHeight,
+                double dpiX,
+                double dpiY)
+            {
+                if (!LibreVectorGraphicsBridge.IsSupported)
+                {
+                    return false;
+                }
+
+                try
+                {
+                    if (!child.IsHandleCreated)
+                    {
+                        child.CreateControl();
+                    }
+
+                    if (!child.IsHandleCreated)
+                    {
+                        return false;
+                    }
+
+                    float targetDpiX = (float)(96.0 * dpiX);
+                    float targetDpiY = (float)(96.0 * dpiY);
+                    if (_vectorSession == null)
+                    {
+                        _vectorSession = LibreVectorGraphicsBridge.TryCreateSession(pixelWidth, pixelHeight, targetDpiX, targetDpiY);
+                        if (_vectorSession == null)
+                        {
+                            return false;
+                        }
+                    }
+                    else
+                    {
+                        _vectorSession.Reset(pixelWidth, pixelHeight, targetDpiX, targetDpiY);
+                    }
+
+                    SD.Color backColor = child.BackColor.A == 0 ? SD.SystemColors.Control : child.BackColor;
+                    _vectorSession.Graphics.Clear(backColor);
+
+                    if (!LibrePortablePaintHost.TryPaintControl(child.Handle, _vectorSession.Graphics, new SD.Rectangle(0, 0, pixelWidth, pixelHeight)))
+                    {
+                        return false;
+                    }
+
+                    _vectorSink ??= new WpfVectorDrawSink();
+
+                    double scaleX = widthDip / pixelWidth;
+                    double scaleY = heightDip / pixelHeight;
+                    bool pushedClip = false;
+                    bool pushedScale = false;
+                    try
+                    {
+                        RectangleGeometry clip = new(new Rect(0, 0, widthDip, heightDip));
+                        clip.Freeze();
+                        drawingContext.PushClip(clip);
+                        pushedClip = true;
+
+                        if (Math.Abs(scaleX - 1.0) > 1e-3 || Math.Abs(scaleY - 1.0) > 1e-3)
+                        {
+                            ScaleTransform scale = new(scaleX, scaleY);
+                            scale.Freeze();
+                            drawingContext.PushTransform(scale);
+                            pushedScale = true;
+                        }
+
+                        _vectorSink.Begin(drawingContext, dpiX);
+                        try
+                        {
+                            return _vectorSession.ReplayTo(_vectorSink);
+                        }
+                        finally
+                        {
+                            _vectorSink.End();
+                        }
+                    }
+                    finally
+                    {
+                        if (pushedScale)
+                        {
+                            drawingContext.Pop();
+                        }
+
+                        if (pushedClip)
+                        {
+                            drawingContext.Pop();
+                        }
+                    }
+                }
+                catch
+                {
+                    return false;
+                }
+            }
+#endif
+
             private void SubscribeRecursive(SWF.Control control)
             {
                 if (control == null || control.IsDisposed || !_subscribedControls.Add(control))
@@ -696,6 +809,11 @@ namespace System.Windows.Forms.Integration
                 }
 
                 _subscribedControls.Clear();
+#if LIBREWINFORMS_CANONICAL_INTEGRATION
+                _vectorSession?.Dispose();
+                _vectorSession = null;
+                _vectorSink = null;
+#endif
                 _renderBitmap?.Dispose();
                 _renderBitmap = null;
                 _wpfBitmap = null;
