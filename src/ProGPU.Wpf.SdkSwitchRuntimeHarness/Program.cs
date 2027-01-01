@@ -12,7 +12,7 @@ using System.Security.Cryptography;
 
 internal static class Program
 {
-    private const string LibreWpfPackageVersion = "0.1.0-preview.80";
+    private const string LibreWpfPackageVersion = "0.1.0-preview.81";
     private const string ProGpuPackageVersion = "0.1.0-preview.79";
     private static readonly string EffectiveLibreWpfPackageVersion = ResolvePackageVersion(
         "PROGPU_WPF_DEV_PACKAGE_VERSION",
