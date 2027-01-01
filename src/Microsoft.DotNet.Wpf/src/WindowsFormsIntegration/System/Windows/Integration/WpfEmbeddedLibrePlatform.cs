@@ -890,6 +890,8 @@ namespace System.Windows.Forms.Integration
                 private readonly WpfHostedLibreWindow _owner;
                 private SD.Bitmap _bitmap;
                 private WriteableBitmap _wpfBitmap;
+                private ILibreVectorRecordingSession _vectorSession;
+                private WpfVectorDrawSink _vectorSink;
                 private int _repaintQueued;
                 private bool _disposed;
 
@@ -927,6 +929,45 @@ namespace System.Windows.Forms.Integration
 
                     int width = Math.Max(1, (int)Math.Round(ActualWidth > 0 ? ActualWidth : _owner._bounds.Width));
                     int height = Math.Max(1, (int)Math.Round(ActualHeight > 0 ? ActualHeight : _owner._bounds.Height));
+
+                    if (LibreVectorGraphicsBridge.IsSupported)
+                    {
+                        try
+                        {
+                            if (_vectorSession == null)
+                            {
+                                _vectorSession = LibreVectorGraphicsBridge.TryCreateSession(width, height, 96f, 96f);
+                            }
+                            else
+                            {
+                                _vectorSession.Reset(width, height, 96f, 96f);
+                            }
+
+                            if (_vectorSession != null)
+                            {
+                                _vectorSession.Graphics.Clear(SD.SystemColors.Control);
+                                _owner.DispatchPaint(_vectorSession.Graphics, width, height);
+                                _vectorSink ??= new WpfVectorDrawSink();
+                                _vectorSink.Begin(drawingContext, 1.0);
+                                try
+                                {
+                                    if (_vectorSession.ReplayTo(_vectorSink))
+                                    {
+                                        return;
+                                    }
+                                }
+                                finally
+                                {
+                                    _vectorSink.End();
+                                }
+                            }
+                        }
+                        catch
+                        {
+                            // Fall through to legacy bitmap readback path on desktop if needed.
+                        }
+                    }
+
                     if (_bitmap == null || _bitmap.Width != width || _bitmap.Height != height)
                     {
                         _bitmap?.Dispose();
@@ -1089,6 +1130,9 @@ namespace System.Windows.Forms.Integration
                     }
 
                     _disposed = true;
+                    _vectorSession?.Dispose();
+                    _vectorSession = null;
+                    _vectorSink = null;
                     _bitmap?.Dispose();
                     _bitmap = null;
                     _wpfBitmap = null;

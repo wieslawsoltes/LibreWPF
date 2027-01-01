@@ -20,6 +20,7 @@
     <ProGpuWpfUsePortableWinFormsCompat Condition="'$(ProGpuWpfUsePortableWinFormsCompat)' == ''">false</ProGpuWpfUsePortableWinFormsCompat>
     <ProGpuWpfUseLibreWinForms Condition="'$(ProGpuWpfUseLibreWinForms)' == '' And '$(_ProGpuWpfProjectUseWindowsForms)' == 'true'">true</ProGpuWpfUseLibreWinForms>
     <ProGpuWpfUseLibreWinForms Condition="'$(ProGpuWpfUseLibreWinForms)' == ''">false</ProGpuWpfUseLibreWinForms>
+    <_SuppressWinFormsTrimError Condition="'$(ProGpuWpfUseLibreWinForms)' == 'true'">true</_SuppressWinFormsTrimError>
     <ImportWindowsDesktopTargets Condition="'$(ProGpuWpfUsePortableFrameworkReferences)' == 'true'">false</ImportWindowsDesktopTargets>
   </PropertyGroup>
 
@@ -72,11 +73,43 @@
       <_LibreWpfVfsContentItem Include="@(Content)"
                                 Condition="'%(Content.Identity)' != '' And !$([System.String]::Copy('%(Content.Identity)').StartsWith('wwwroot')) And !$([System.String]::Copy('%(Content.Identity)').ToLowerInvariant().Contains('librewpf.transport')) And Exists('%(Content.FullPath)')" />
       <EmbeddedResource Include="@(_LibreWpfVfsContentItem)" Condition="'%(_LibreWpfVfsContentItem.Link)' != ''">
+        <Type>Non-Resx</Type>
         <LogicalName>LibreWPF.VfsContent.$([System.String]::Copy('%(_LibreWpfVfsContentItem.Link)').Replace('\', '/'))</LogicalName>
       </EmbeddedResource>
       <EmbeddedResource Include="@(_LibreWpfVfsContentItem)" Condition="'%(_LibreWpfVfsContentItem.Link)' == ''">
+        <Type>Non-Resx</Type>
         <LogicalName>LibreWPF.VfsContent.$([System.String]::Copy('%(_LibreWpfVfsContentItem.RelativeDir)%(_LibreWpfVfsContentItem.Filename)%(_LibreWpfVfsContentItem.Extension)').Replace('\', '/'))</LogicalName>
       </EmbeddedResource>
+    </ItemGroup>
+  </Target>
+
+  <!-- When canonical LibreWinForms is enabled in Browser WASM, keep the Mono browser-wasm
+       System.Drawing facade and exclude Win32-only CsWin32 COM assemblies (which have zero
+       browser-wasm P/Invokes/icalls) from Mono WASM's ManagedToNativeGenerator scan. -->
+  <Target Name="_LibreWpfDeduplicateWasmSystemDrawing"
+          BeforeTargets="_ResolveWasmOutputs;_ResolveWasmPublishOutputs"
+          Condition="'$(ProGpuWpfUseLibreWinForms)' == 'true'">
+    <ItemGroup>
+      <ReferenceCopyLocalPaths Remove="@(ReferenceCopyLocalPaths)"
+        Condition="'%(ReferenceCopyLocalPaths.Filename)%(ReferenceCopyLocalPaths.Extension)' == 'System.Drawing.dll' And !$([System.String]::Copy('%(ReferenceCopyLocalPaths.FullPath)').Contains('Microsoft.NETCore.App.Runtime.Mono.browser-wasm'))" />
+    </ItemGroup>
+  </Target>
+
+  <Target Name="_LibreWpfExcludeWin32ComAssembliesFromManagedToNative"
+          BeforeTargets="_GenerateManagedToNative"
+          Condition="'$(ProGpuWpfUseLibreWinForms)' == 'true'">
+    <ItemGroup>
+      <_LibreWpfSavedWin32ComWasmAssemblies Include="@(_WasmAssembliesInternal)"
+        Condition="'%(_WasmAssembliesInternal.Filename)' == 'System.Windows.Forms.Primitives' Or '%(_WasmAssembliesInternal.Filename)' == 'System.Windows.Forms' Or '%(_WasmAssembliesInternal.Filename)' == 'System.Private.Windows.Core'" />
+      <_WasmAssembliesInternal Remove="@(_LibreWpfSavedWin32ComWasmAssemblies)" />
+    </ItemGroup>
+  </Target>
+
+  <Target Name="_LibreWpfRestoreWin32ComAssembliesAfterManagedToNative"
+          AfterTargets="_GenerateManagedToNative"
+          Condition="'$(ProGpuWpfUseLibreWinForms)' == 'true'">
+    <ItemGroup>
+      <_WasmAssembliesInternal Include="@(_LibreWpfSavedWin32ComWasmAssemblies)" />
     </ItemGroup>
   </Target>
 </Project>
