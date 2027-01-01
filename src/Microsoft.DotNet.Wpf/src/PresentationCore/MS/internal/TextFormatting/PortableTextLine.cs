@@ -430,8 +430,8 @@ internal sealed partial class PortableTextLine : TextLine
             {
                 if (service is not IPortableInlineTextFormatting || length != 1 || !embedded.HasFixedSize ||
                     embedded.BreakBefore != LineBreakCondition.BreakDesired || embedded.BreakAfter != LineBreakCondition.BreakDesired ||
-                    pap.LineHeight > 0 || (p.TextDecorations?.Count ?? 0) != 0)
-                    throw Unsupported("variable-size, multi-symbol, decorated or fixed-line-height objects, custom object breaks or missing inline provider");
+                    pap.LineHeight > 0)
+                    throw Unsupported("variable-size, multi-symbol or fixed-line-height objects, custom object breaks or missing inline provider");
                 var metrics = embedded.Format(pap.Wrap && width > 0 ? Math.Max(0, width - indent) : double.PositiveInfinity);
                 if (metrics == null || !double.IsFinite(metrics.Width) || !double.IsFinite(metrics.Height) ||
                     !double.IsFinite(metrics.Baseline) || metrics.Width < 0 || metrics.Height < 0 ||

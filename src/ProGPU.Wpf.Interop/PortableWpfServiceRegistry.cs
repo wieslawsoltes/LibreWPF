@@ -539,6 +539,13 @@ public sealed class PortableWindowActivationCallbacks
     public Func<object, object?>? CreateHidden { get; init; }
 
     /// <summary>
+    /// Attaches the Window root visual to its already-created portable presentation
+    /// source once Window has stored its portable activation and synced border state,
+    /// immediately before raising SourceInitialized.
+    /// </summary>
+    public Action<object>? AttachRoot { get; init; }
+
+    /// <summary>
     /// Displays the existing activation's system menu at absolute native desktop
     /// coordinates. Source handles are opaque; only the host resolves native
     /// ownership. Return false when unsupported/rejected, not silent success.

@@ -2212,6 +2212,7 @@ public sealed class FerroWindowActivationBridge : IDisposable
             })
         {
             CreateHidden = window => ActivateWindow(window, hidden: true),
+            AttachRoot = activation => AttachWindowRoot((FerroWpfWindowHost)activation),
             RunDialog = (activation, continueRunning) => RunHostLoop((FerroWpfWindowHost)activation, continueRunning),
             ReleaseDialog = (activation, completed) =>
             {
@@ -2375,7 +2376,7 @@ public sealed class FerroWindowActivationBridge : IDisposable
         return host;
     }
 
-    private void ShowWindow(FerroWpfWindowHost host)
+    private static void AttachWindowRoot(FerroWpfWindowHost host)
     {
         if (host.IsDisposed) return;
 
@@ -2391,6 +2392,13 @@ public sealed class FerroWindowActivationBridge : IDisposable
             }
             src.SetClientSize(host.Width, host.Height);
         }
+    }
+
+    private void ShowWindow(FerroWpfWindowHost host)
+    {
+        if (host.IsDisposed) return;
+
+        AttachWindowRoot(host);
 
         host.Show();
 

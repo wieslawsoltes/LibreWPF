@@ -58,6 +58,7 @@ public sealed class FerroPortableServicesAndIsolationTests : IDisposable
         Assert.NotNull(PortableWpfServiceRegistry.NativeInputPump);
         Assert.True(clipboardRegistrar.IsRegistered);
         Assert.NotNull(activationRegistrar.RegisteredCallbacks);
+        Assert.NotNull(activationRegistrar.RegisteredCallbacks.AttachRoot);
 
         // Verify ZERO Silk.NET and ZERO ProGPU runtime assemblies are referenced or loaded!
         VerifyZeroProGpuOrSilkNetReferences(typeof(LibreWpfHostRegistry).Assembly);

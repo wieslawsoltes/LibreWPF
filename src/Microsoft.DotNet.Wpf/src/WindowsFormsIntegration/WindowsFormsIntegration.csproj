@@ -2,6 +2,7 @@
   <PropertyGroup>
     <Platforms>x86;x64;arm64</Platforms>
     <DefineConstants>$(DefineConstants);WINDOWSFORMSINTEGRATION</DefineConstants>
+    <DefineConstants Condition="'$(ProGpuWpfCanonicalWinFormsAssemblyRoot)' != ''">$(DefineConstants);LIBREWINFORMS_CANONICAL_INTEGRATION</DefineConstants>
     <NoWarn>$(NoWarn);0618</NoWarn>
     <ResolveAssemblyWarnOrErrorOnTargetArchitectureMismatch>None</ResolveAssemblyWarnOrErrorOnTargetArchitectureMismatch>
   </PropertyGroup>
@@ -37,6 +38,8 @@
     <Compile Include="System\Windows\Integration\PropertyMap.cs" />
     <Compile Include="System\Windows\Integration\PropertyMappingExceptionEventArgs.cs" />
     <Compile Include="System\Windows\Integration\WindowsFormsHost.cs" />
+    <Compile Include="System\Windows\Integration\WindowsFormsHost.Portable.cs" />
+    <Compile Include="System\Windows\Integration\WpfEmbeddedLibrePlatform.cs" Condition="'$(ProGpuWpfCanonicalWinFormsAssemblyRoot)' != ''" />
     <Compile Include="System\Windows\Integration\WindowsFormsHostPropertyMap.cs" />
   </ItemGroup>
   <ItemGroup>
@@ -62,6 +65,7 @@
   <ItemGroup Condition="'$(ProGpuWpfCanonicalWinFormsAssemblyRoot)' != ''">
     <Reference Include="System.Windows.Forms" HintPath="$(ProGpuWpfCanonicalWinFormsAssemblyRoot)System.Windows.Forms.dll" Private="false" />
     <Reference Include="System.Windows.Forms.Primitives" HintPath="$(ProGpuWpfCanonicalWinFormsAssemblyRoot)System.Windows.Forms.Primitives.dll" Private="false" />
+    <Reference Include="LibreWinForms.Platform" HintPath="$(ProGpuWpfCanonicalWinFormsAssemblyRoot)LibreWinForms.Platform.dll" Private="false" />
     <Reference Include="System.Drawing.Common" HintPath="$(ProGpuWpfCanonicalWinFormsAssemblyRoot)System.Drawing.Common.dll" Private="false" />
     <Reference Include="System.Private.Windows.Core" HintPath="$(ProGpuWpfCanonicalWinFormsAssemblyRoot)System.Private.Windows.Core.dll" Private="false" />
     <Reference Include="System.Private.Windows.GdiPlus" HintPath="$(ProGpuWpfCanonicalWinFormsAssemblyRoot)System.Private.Windows.GdiPlus.dll" Private="false" />
@@ -74,7 +78,7 @@
           BeforeTargets="ResolveAssemblyReferences"
           Condition="'$(ProGpuWpfCanonicalWinFormsAssemblyRoot)' != ''">
     <ItemGroup>
-      <_CanonicalWinFormsAssembly Include="System.Windows.Forms;System.Windows.Forms.Primitives;System.Drawing.Common;System.Private.Windows.Core;System.Private.Windows.GdiPlus;ProGPU.Backend;ProGPU.Scene;ProGPU.Text" />
+      <_CanonicalWinFormsAssembly Include="System.Windows.Forms;System.Windows.Forms.Primitives;LibreWinForms.Platform;System.Drawing.Common;System.Private.Windows.Core;System.Private.Windows.GdiPlus;ProGPU.Backend;ProGPU.Scene;ProGPU.Text" />
     </ItemGroup>
     <Error Condition="!Exists('$(ProGpuWpfCanonicalWinFormsAssemblyRoot)%(_CanonicalWinFormsAssembly.Identity).dll')"
            Text="Canonical WinForms assembly '%(_CanonicalWinFormsAssembly.Identity)' is missing from $(ProGpuWpfCanonicalWinFormsAssemblyRoot)." />

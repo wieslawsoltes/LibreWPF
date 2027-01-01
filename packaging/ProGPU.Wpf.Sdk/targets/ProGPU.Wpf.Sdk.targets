@@ -36,9 +36,12 @@
     <_LibreWpfIsFerroUiBackend Condition="'$(_LibreWpfResolvedBackend)' == 'FerroUI'">true</_LibreWpfIsFerroUiBackend>
     <_LibreWpfIsFerroUiBackend Condition="'$(_LibreWpfIsFerroUiBackend)' != 'true'">false</_LibreWpfIsFerroUiBackend>
     <!-- FerroUI apps must not pull Silk.NET/ProGPU LibreWinForms packages when a third-party
-         control library (e.g. DevExpress.Data.Desktop) transitively sets UseWindowsForms=true. -->
-    <ProGpuWpfUseCanonicalLibreWinForms Condition="'$(_LibreWpfIsFerroUiBackend)' == 'true'">false</ProGpuWpfUseCanonicalLibreWinForms>
-    <ProGpuWpfUseLibreWinForms Condition="'$(_LibreWpfIsFerroUiBackend)' == 'true'">false</ProGpuWpfUseLibreWinForms>
+         control library (e.g. DevExpress.Data.Desktop) transitively sets UseWindowsForms=true,
+         unless the application explicitly opts into canonical WinForms hosting on FerroUI
+         (which uses WPF's embedded LibreWinForms platform bridge without LibreWinForms.ProGPU). -->
+    <LibreWpfAllowWinFormsWithFerroUI Condition="'$(LibreWpfAllowWinFormsWithFerroUI)' == ''">false</LibreWpfAllowWinFormsWithFerroUI>
+    <ProGpuWpfUseCanonicalLibreWinForms Condition="'$(_LibreWpfIsFerroUiBackend)' == 'true' And '$(LibreWpfAllowWinFormsWithFerroUI)' != 'true'">false</ProGpuWpfUseCanonicalLibreWinForms>
+    <ProGpuWpfUseLibreWinForms Condition="'$(_LibreWpfIsFerroUiBackend)' == 'true' And '$(LibreWpfAllowWinFormsWithFerroUI)' != 'true'">false</ProGpuWpfUseLibreWinForms>
     <_LibreWpfFerroUiReferenceRoot Condition="'$(LibreWpfFerroUiReferenceRoot)' != ''">$([MSBuild]::EnsureTrailingSlash('$(LibreWpfFerroUiReferenceRoot)'))</_LibreWpfFerroUiReferenceRoot>
     <!-- Prune legacy Win32/Vista/XP themes on mobile/browser by default (saves >10 MB raw); desktop keeps All. -->
     <LibreWpfThemes Condition="'$(LibreWpfThemes)' == '' And '$(_LibreWpfIsMobileOrBrowser)' == 'true'">Fluent</LibreWpfThemes>
@@ -263,7 +266,7 @@
   <ItemGroup Condition="'$(ProGpuWpfUsePortableFrameworkReferences)' == 'true' And '$(ProGpuWpfReferenceMode)' == 'Package' And '$(ManagePackageVersionsCentrally)' != 'true'">
     <PackageReference Include="$(ProGpuWpfManagedPackageId)" Version="$(ProGpuWpfManagedPackageVersion)" GeneratePathProperty="true" />
     <PackageReference Include="$(ProGpuWpfLibreWinFormsRuntimePackageId)" Version="$(ProGpuWpfLibreWinFormsPackageVersion)" GeneratePathProperty="$(ProGpuWpfUseCanonicalLibreWinForms)" Condition="'$(ProGpuWpfUsePortableWinFormsCompat)' == 'true' And '$(ProGpuWpfUseLibreWinForms)' == 'true'" />
-    <PackageReference Include="LibreWinForms.ProGPU" Version="$(ProGpuWpfLibreWinFormsBackendPackageVersion)" GeneratePathProperty="true" Condition="'$(ProGpuWpfUsePortableWinFormsCompat)' == 'true' And '$(ProGpuWpfUseLibreWinForms)' == 'true' And '$(ProGpuWpfUseCanonicalLibreWinForms)' == 'true'" />
+    <PackageReference Include="LibreWinForms.ProGPU" Version="$(ProGpuWpfLibreWinFormsBackendPackageVersion)" GeneratePathProperty="true" Condition="'$(ProGpuWpfUsePortableWinFormsCompat)' == 'true' And '$(ProGpuWpfUseLibreWinForms)' == 'true' And '$(ProGpuWpfUseCanonicalLibreWinForms)' == 'true' And '$(_LibreWpfIsFerroUiBackend)' != 'true'" />
     <PackageReference Include="LibreWinForms.WindowsFormsIntegration" Version="$(ProGpuWpfLibreWinFormsPackageVersion)" GeneratePathProperty="$(ProGpuWpfUseCanonicalLibreWinForms)" Condition="'$(ProGpuWpfUsePortableWinFormsCompat)' == 'true' And '$(ProGpuWpfUseLibreWinForms)' == 'true'" />
     <PackageReference Include="LibreWPF.WinFormsCompat.System.Windows.Forms" Version="$(ProGpuWpfManagedPackageVersion)" Condition="'$(ProGpuWpfUsePortableWinFormsCompat)' == 'true' And '$(ProGpuWpfUseLibreWinForms)' != 'true'" />
     <PackageReference Include="LibreWPF.WinFormsCompat.WindowsFormsIntegration" Version="$(ProGpuWpfManagedPackageVersion)" Condition="'$(ProGpuWpfUsePortableWinFormsCompat)' == 'true' And '$(ProGpuWpfUseLibreWinForms)' != 'true'" />
@@ -291,7 +294,7 @@
   <ItemGroup Condition="'$(ProGpuWpfUsePortableFrameworkReferences)' == 'true' And '$(ProGpuWpfReferenceMode)' == 'Package' And '$(ManagePackageVersionsCentrally)' == 'true'">
     <PackageReference Include="$(ProGpuWpfManagedPackageId)" VersionOverride="$(ProGpuWpfManagedPackageVersion)" GeneratePathProperty="true" />
     <PackageReference Include="$(ProGpuWpfLibreWinFormsRuntimePackageId)" VersionOverride="$(ProGpuWpfLibreWinFormsPackageVersion)" GeneratePathProperty="$(ProGpuWpfUseCanonicalLibreWinForms)" Condition="'$(ProGpuWpfUsePortableWinFormsCompat)' == 'true' And '$(ProGpuWpfUseLibreWinForms)' == 'true'" />
-    <PackageReference Include="LibreWinForms.ProGPU" VersionOverride="$(ProGpuWpfLibreWinFormsBackendPackageVersion)" GeneratePathProperty="true" Condition="'$(ProGpuWpfUsePortableWinFormsCompat)' == 'true' And '$(ProGpuWpfUseLibreWinForms)' == 'true' And '$(ProGpuWpfUseCanonicalLibreWinForms)' == 'true'" />
+    <PackageReference Include="LibreWinForms.ProGPU" VersionOverride="$(ProGpuWpfLibreWinFormsBackendPackageVersion)" GeneratePathProperty="true" Condition="'$(ProGpuWpfUsePortableWinFormsCompat)' == 'true' And '$(ProGpuWpfUseLibreWinForms)' == 'true' And '$(ProGpuWpfUseCanonicalLibreWinForms)' == 'true' And '$(_LibreWpfIsFerroUiBackend)' != 'true'" />
     <PackageReference Include="LibreWinForms.WindowsFormsIntegration" VersionOverride="$(ProGpuWpfLibreWinFormsPackageVersion)" GeneratePathProperty="$(ProGpuWpfUseCanonicalLibreWinForms)" Condition="'$(ProGpuWpfUsePortableWinFormsCompat)' == 'true' And '$(ProGpuWpfUseLibreWinForms)' == 'true'" />
     <PackageReference Include="LibreWPF.WinFormsCompat.System.Windows.Forms" VersionOverride="$(ProGpuWpfManagedPackageVersion)" Condition="'$(ProGpuWpfUsePortableWinFormsCompat)' == 'true' And '$(ProGpuWpfUseLibreWinForms)' != 'true'" />
     <PackageReference Include="LibreWPF.WinFormsCompat.WindowsFormsIntegration" VersionOverride="$(ProGpuWpfManagedPackageVersion)" Condition="'$(ProGpuWpfUsePortableWinFormsCompat)' == 'true' And '$(ProGpuWpfUseLibreWinForms)' != 'true'" />
@@ -759,7 +762,7 @@
 
     <ItemGroup>
       <_ProGpuWpfCanonicalFormsRuntimeAsset Include="$(_ProGpuWpfCanonicalFormsRuntimeRoot)/*.dll" />
-      <_ProGpuWpfCanonicalBackendRuntimeAsset Include="$(_ProGpuWpfCanonicalBackendRuntimeRoot)/*.dll" />
+      <_ProGpuWpfCanonicalBackendRuntimeAsset Include="$(_ProGpuWpfCanonicalBackendRuntimeRoot)/*.dll" Condition="'$(_LibreWpfIsFerroUiBackend)' != 'true'" />
       <_ProGpuWpfCanonicalIntegrationRuntimeAsset Include="$(_ProGpuWpfCanonicalIntegrationRuntimeRoot)/*.dll" />
 
       <RuntimeCopyLocalItems Include="@(_ProGpuWpfCanonicalFormsRuntimeAsset)" Exclude="@(RuntimeCopyLocalItems)">
@@ -788,7 +791,7 @@
       </RuntimeCopyLocalItems>
     </ItemGroup>
 
-    <Error Condition="'@(_ProGpuWpfCanonicalFormsRuntimeAsset)' == '' Or '@(_ProGpuWpfCanonicalBackendRuntimeAsset)' == '' Or '@(_ProGpuWpfCanonicalIntegrationRuntimeAsset)' == ''"
+    <Error Condition="'@(_ProGpuWpfCanonicalFormsRuntimeAsset)' == '' Or ('@(_ProGpuWpfCanonicalBackendRuntimeAsset)' == '' And '$(_LibreWpfIsFerroUiBackend)' != 'true') Or '@(_ProGpuWpfCanonicalIntegrationRuntimeAsset)' == ''"
            Text="LibreWPF package mode could not preserve the complete canonical LibreWinForms runtime closure from '$(_ProGpuWpfCanonicalFormsRuntimeRoot)', '$(_ProGpuWpfCanonicalBackendRuntimeRoot)', and '$(_ProGpuWpfCanonicalIntegrationRuntimeRoot)'." />
   </Target>
 
@@ -817,7 +820,7 @@
            deps-file hook through an isolated target scope and then cache it as
            complete, so items created by that earlier hook are not reliable here. -->
       <_ProGpuWpfCanonicalFormsCopyAsset Include="$(_ProGpuWpfCanonicalFormsCopyRoot)/*.dll" Condition="'$(ProGpuWpfUseCanonicalLibreWinForms)' == 'true'" />
-      <_ProGpuWpfCanonicalBackendCopyAsset Include="$(_ProGpuWpfCanonicalBackendCopyRoot)/*.dll" Condition="'$(ProGpuWpfUseCanonicalLibreWinForms)' == 'true'" />
+      <_ProGpuWpfCanonicalBackendCopyAsset Include="$(_ProGpuWpfCanonicalBackendCopyRoot)/*.dll" Condition="'$(ProGpuWpfUseCanonicalLibreWinForms)' == 'true' And '$(_LibreWpfIsFerroUiBackend)' != 'true'" />
       <_ProGpuWpfCanonicalIntegrationCopyAsset Include="$(_ProGpuWpfCanonicalIntegrationCopyRoot)/*.dll" Condition="'$(ProGpuWpfUseCanonicalLibreWinForms)' == 'true'" />
       <_ProGpuWpfPortableWinFormsCompatRuntimeAsset
         Include="@(RuntimeCopyLocalItems)"
@@ -848,7 +851,7 @@
     <Copy SourceFiles="@(_ProGpuWpfCanonicalBackendCopyAsset)"
           DestinationFolder="$(TargetDir)"
           SkipUnchangedFiles="false"
-          Condition="'$(ProGpuWpfUseCanonicalLibreWinForms)' == 'true'" />
+          Condition="'$(ProGpuWpfUseCanonicalLibreWinForms)' == 'true' And '$(_LibreWpfIsFerroUiBackend)' != 'true'" />
     <Copy SourceFiles="@(_ProGpuWpfCanonicalIntegrationCopyAsset)"
           DestinationFolder="$(TargetDir)"
           SkipUnchangedFiles="false"
@@ -993,6 +996,15 @@
     <TrimmerRootAssembly Include="PresentationFramework.Fluent" RootMode="All" />
     <TrimmerRootAssembly Include="PresentationFramework.Aero2" RootMode="All" />
     <TrimmerRootAssembly Include="System.Windows.Controls.Ribbon" RootMode="All" />
+  </ItemGroup>
+
+  <ItemGroup Condition="'$(_LibreWpfIsMobileOrBrowser)' == 'true' And '$(ProGpuWpfUseCanonicalLibreWinForms)' == 'true'">
+    <TrimmerRootAssembly Include="System.Windows.Forms" RootMode="All" />
+    <TrimmerRootAssembly Include="System.Windows.Forms.Design" RootMode="All" />
+    <TrimmerRootAssembly Include="System.Windows.Forms.Primitives" RootMode="All" />
+    <TrimmerRootAssembly Include="WindowsFormsIntegration" RootMode="All" />
+    <TrimmerRootAssembly Include="LibreWinForms.Platform" RootMode="All" />
+    <TrimmerRootAssembly Include="System.Drawing.Common" RootMode="All" />
   </ItemGroup>
 
   <!-- Prune legacy Win98/XP/Vista/Win7 theme assemblies before ILLink / publish when LibreWpfThemes=Fluent

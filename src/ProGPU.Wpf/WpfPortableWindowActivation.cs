@@ -190,6 +190,7 @@ public sealed partial class WpfPortableWindowActivation : IDisposable, INativeWi
             CreateHidden = window => TryCreateActivation(window, hostFactory, out var activation, hidden: true)
                 ? activation
                 : null,
+            AttachRoot = activation => ((WpfPortableWindowActivation)activation).AttachRootForInitialization(),
             ShowSystemMenu = (activation, x, y) => ((WpfPortableWindowActivation)activation).TryShowSystemMenu(x, y),
             RunDialog = (activation, continueRunning) => ((WpfPortableWindowActivation)activation).RunCore(continueRunning),
             ReleaseDialog = (activation, completed) => ((WpfPortableWindowActivation)activation).Host.ReleaseNativeDialog(completed),
@@ -473,6 +474,13 @@ public sealed partial class WpfPortableWindowActivation : IDisposable, INativeWi
         }
 
         FlushWpfDispatcherOperations("Loaded", "Render");
+    }
+
+    private void AttachRootForInitialization()
+    {
+        ThrowIfDisposed();
+        SynchronizeInitialWindowState(updatePortablePresentationSource: true);
+        AttachRootForShow();
     }
 
     private void AttachRootForShow()

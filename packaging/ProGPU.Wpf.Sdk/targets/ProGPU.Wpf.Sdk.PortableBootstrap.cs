@@ -27,7 +27,7 @@ internal static class ProGpuWpfSdkPortableBootstrap
         }
 #endif
         InitializeWpf(enableNativeModalSessions);
-#elif PROGPU_WPF_USE_CANONICAL_LIBREWINFORMS
+#elif PROGPU_WPF_USE_CANONICAL_LIBREWINFORMS && !LIBREWPF_BACKEND_FERROUI
         InitializeFormsOnly();
 #endif
     }
@@ -50,7 +50,7 @@ internal static class ProGpuWpfSdkPortableBootstrap
 #endif
 #endif
 
-#if PROGPU_WPF_USE_CANONICAL_LIBREWINFORMS && !PROGPU_WPF_BOOTSTRAP_WPF
+#if PROGPU_WPF_USE_CANONICAL_LIBREWINFORMS && !PROGPU_WPF_BOOTSTRAP_WPF && !LIBREWPF_BACKEND_FERROUI
     [global::System.Runtime.CompilerServices.MethodImpl(global::System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
     private static void InitializeFormsOnly()
     {
@@ -144,7 +144,7 @@ internal static class ProGpuWpfSdkPortableBootstrap
     }
 #endif
 
-#if PROGPU_WPF_BOOTSTRAP_WPF && PROGPU_WPF_USE_LIBREWINFORMS && !LIBREWPF_BACKEND_FERROUI
+#if PROGPU_WPF_BOOTSTRAP_WPF && PROGPU_WPF_USE_LIBREWINFORMS
     [global::System.Runtime.CompilerServices.MethodImpl(global::System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
     private static void EnableWindowsFormsInterop()
         => global::System.Windows.Forms.Integration.WindowsFormsHost.EnableWindowsFormsInterop();
@@ -192,6 +192,9 @@ internal static class ProGpuWpfSdkPortableBootstrap
         global::LibreWPF.FerroUI.FerroWpfPlatform.Bootstrap(windowBackend, renderBackend);
         RunFerroUiDesktopModuleConstructors();
         global::LibreWPF.FerroUI.FerroWpfPlatform.ActivatePortableServices();
+#if PROGPU_WPF_USE_LIBREWINFORMS
+        EnableWindowsFormsInterop();
+#endif
         if (isExternalPumpedHost && global::LibreWPF.FerroUI.FerroWpfPlatform.CurrentProvider?.ActivePortableServices is { } services)
         {
             services.WindowActivation.IsExternalPumped = true;
